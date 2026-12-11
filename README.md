@@ -1,123 +1,195 @@
 # GitNest
 
-**GitNest** is a Python desktop application for managing image assets in GitHub and Gitee repositories. It supports remote browsing, thumbnail gallery, image preview, batch upload/download, SHA-256 content comparison, conflict handling, and operation history.
+GitNest 是一个桌面图片仓库管理工具，用来把**本地图片**上传到 **GitHub / Gitee 仓库**，并把仓库里的图片当作云相册来浏览、搜索、预览和下载。它只依赖代码托管平台自带的仓库能力，不需要额外的图床服务。
 
-## Runtime
+- 支持 GitHub、Gitee 两种平台，可配置多个仓库与分支。
+- 本地多选图片或递归扫描目录，上传前逐张预览、可移除。
+- 远程图片库支持缩略图、搜索、格式筛选、排序、大图预览和下载。
+- 按文件内容（SHA-256）比较本地与远程，安全同步，不删除任何远程文件。
+- 上传任务持久化到 SQLite，支持暂停、继续、取消、失败重试和断点续传。
+- 令牌保存在操作系统凭据库（keyring），不写入配置文件、数据库或日志。
 
-- Python **3.14.8** (project target; \`requires-python >=3.14\`)
-- Flet 0.86.5
-- Windows 10/11, macOS and Linux (keyring backend availability depends on desktop environment)
+---
 
-## Quick start (Windows)
+## 一、运行环境与安装
 
-\`\`\`powershell
+| 项目 | 要求 |
+|---|---|
+| Python | 3.14.8 及以上（`requires-python >=3.14`） |
+| Flet | 0.86.5 |
+| 系统 | Windows 10/11、macOS、Linux（凭据库可用性取决于桌面环境） |
+
+Windows 下安装运行：
+
+```powershell
 py -3.14 -m venv .venv
 .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements.txt
 python main.py
-\`\`\`
+```
 
-If PowerShell blocks activation, run \`.venv\Scripts\activate.bat\` from CMD instead.
+如果 PowerShell 阻止激活脚本，可在 CMD 中执行 `.venv\Scripts\activate.bat`。
 
-## Features
+---
 
-- Multiple GitHub and Gitee repositories and branches.
-- PAT / Gitee private-token authentication. Tokens are stored in the OS credential vault through \`keyring\`; they are never written to SQLite or logs.
-- Recursive remote image listing, local image folder scanning, image previews and direct download.
-- Local preview pagination with an explicit “Load more” control after the first 100 images.
-- Separate upload/sync source and remote-download destination directories to prevent accidental mixing.
-- Download conflict policies: skip existing files by default, auto-rename, or overwrite only after explicit confirmation; downloads are written to a temporary file and atomically moved into place.
-- Upload validation checks the actual encoded image format and file integrity, not only the filename extension; source file size and modification time are checked against the selection snapshot before upload.
-- Remote thumbnail gallery: originals and JPEG thumbnails are cached locally; cache keys use the full repository path to avoid collisions between same-named files.
-- A redesigned image workspace with multi-select local image picking, recursive folder scanning, local thumbnail previews, per-file removal, and clear upload settings.
-- Per-file upload task queue with queued / uploading / uploaded / skipped / failed states, progress reporting, and retry for failed local files.
-- Remote image gallery search by filename or repository path, file-type filtering, and sorting by name or file size.
-- Persistent upload tasks stored in SQLite, with cooperative pause/resume/cancel controls, per-file progress, retry of failed items, and recovery of interrupted tasks after restart.
-- Batch uploads with create/update detection, per-file progress, success/skip/failure summaries, custom remote subfolders, and commit messages.
-- Batch downloads that preserve paths relative to the configured remote image directory.
-- Two-way comparison by actual file-content SHA-256. Same-path files report both hashes and byte sizes; local-only, remote-only, identical, different and read-error states are distinguished. Only-local and only-remote rows can be selected for batch upload/download; identical rows are informational, while different-content and read-error rows are deliberately excluded from one-click sync.
-- SQLite operation history and safe error reporting.
-- Overwrite mode requires an explicit confirmation checkbox before upload starts.
-- Upload subfolders are validated as safe repository-relative paths; selected files cannot escape the configured image root.
+## 二、界面导览
 
-## Upload images
+启动后窗口分为两部分：
 
-1. Open **Image Workspace** and select a configured GitHub or Gitee repository.
-2. Choose **Select images** to add individual images, or **Select folder** to recursively scan a directory. Folder uploads preserve subdirectory structure.
-3. Review the local thumbnail queue. Remove individual files or clear the selection before uploading.
-4. Optionally enter a remote subfolder (relative to the configured image root), choose the conflict policy, and set the commit message.
-5. Choose **Upload selected images**. The workspace reports per-file progress and a final uploaded / skipped / failed summary. Overwrite still requires the explicit confirmation checkbox.
+**左侧导航栏**（三个页面）
+- **图片工作台**：日常操作的主界面。
+- **仓库配置**：添加、测试、删除仓库连接。
+- **操作记录**：查看上传/下载等历史执行结果。
 
-For individual file selection, files are uploaded by filename. If selected files have duplicate names, GitNest asks you to select them in separate batches or choose their parent folder so relative paths can be preserved.
+**图片工作台**（四个分区，用顶部标签切换）
+- **本地上传**：选择本地图片、查看预览、执行上传。
+- **任务中心**：上传队列进度、暂停/继续/取消、历史任务。
+- **远程图片库**：浏览、搜索、预览、下载仓库中的图片。
+- **同步差异**：比较本地与远程内容并批量同步。
 
-## Configure a repository
+顶部还有一个**当前仓库**下拉框和刷新按钮，切换仓库后需要重新读取远程图片。
 
-1. Open **Repositories** and choose GitHub or Gitee.
-2. Enter owner, repository, branch and image root (e.g. \`images\`).
-3. Create a token with only the required repository content read/write permissions.
-4. Save the repository and test the connection.
+界面采用小米 HyperOS 车机风格：橙色主色、大圆角卡片、胶囊按钮和统一的圆角图标。样式集中在 `gitnest/theme.py`，便于统一调整。
 
-GitHub fine-grained PAT: grant access to this repository and \`Contents: Read and write\`. Gitee: create a private token with repository read/write access according to the permissions offered by your Gitee account.
+---
 
-## Safety
+## 三、从零开始的使用流程
 
-- Existing remote files are never overwritten silently. Choose an explicit conflict policy before uploading.
-- Existing local download targets are skipped by default. Local overwrite requires selecting the overwrite policy and checking the explicit confirmation box.
-- Downloads are written to a temporary file in the destination directory and atomically moved into place, avoiding truncated final files after interrupted transfers.
-- Uploads reject corrupt images and extension/content mismatches. If a selected source file changes before or during upload, that file is rejected and must be selected again.
-- Sync preview is non-destructive. Select local-only items to upload and remote-only items to download; same-content items need no action. Different-content and comparison-error items are not automatically synchronized, preventing accidental overwrite. GitNest does not delete remote files.
-- Path traversal is rejected; downloaded files must remain inside the selected local directory.
-- API tokens are held in memory only while a request is being made and persisted via the OS credential manager.
-- Do not use an account password. Use access tokens.
+### 第 1 步：配置仓库
 
-## API notes and live verification
+1. 点击左侧 **仓库配置**。
+2. 选择平台（GitHub 或 Gitee），填写：
+   - **Owner / 用户名**：仓库所有者。
+   - **仓库名称**：如 `MyImges`。
+   - **分支**：留空会自动检测默认分支；也可填写 `main`、`master` 等。
+   - **图片根目录**：仓库中存放图片的目录，如 `images`。
+   - **显示名称**：便于自己识别的别名。
+3. 填写**访问令牌**：
+   - GitHub 细粒度 PAT：授权该仓库，并勾选 `Contents: Read and write`。
+   - Gitee 私人令牌：按账号提供的权限勾选仓库读写。
+   - 令牌只保存在系统凭据库，不会写入数据库或日志，**不要使用账号密码**。
+4. 点击 **保存仓库**，再点击 **测试连接** 确认仓库和分支可访问。
+5. 保存后的仓库会以卡片显示，可点击 **删除配置**（需确认；删除会同时删除凭据，但保留历史任务和记录）。
 
-GitHub uses the REST Contents API. Gitee uses its v5 repository Contents API. Provider API limits and maximum content sizes apply. GitHub's Contents API is not intended for very large files; use Git LFS or a future Git transport adapter for large assets.
+> 可以配置多个仓库，之后在工作台顶部的"当前仓库"下拉框切换。
 
-The normal test suite uses \`httpx.MockTransport\` for deterministic API-contract tests; these do not prove that a real account can upload, download, or render thumbnails. Optional live-account smoke tests are provided in \`tests/test_live_accounts.py\`. They use the same provider and service functions as the desktop app and verify a real upload, remote listing, read-back SHA-256, local download, and generated JPEG thumbnail for each platform.
+### 第 2 步：上传本地图片
 
-Run the live tests only against dedicated test repositories (or a repository where you are comfortable leaving test artifacts). Each run creates a unique image under \`.gitnest-live-tests/<random-id>/live_probe.png\`. It intentionally does not delete remote files because GitNest currently has no remote-delete feature. Remove the test artifact manually from the repository after verification if desired.
+1. 回到 **图片工作台 → 本地上传**，确认顶部已选中目标仓库。
+2. 选择图片：
+   - **选择图片**：多选单个文件。按文件名上传；如果选中了同名文件，程序会提示分批处理，或改用目录方式以保留相对路径。
+   - **选择目录**：递归扫描整个文件夹，保留子目录结构。
+3. 在预览区检查：
+   - 每张图片生成缩略图，可点卡片右下角的 × 单独移除，或 **清空选择**。
+   - 预览分页显示，超过 100 张时点 **加载更多**。
+   - 极少数严重损坏的图片会显示"预览失败"提示（例如文件被截断），该图片仍可尝试上传，但建议重新复制原文件。
+4. 在 **上传设置** 中配置：
+   - **远程子目录**：相对图片根目录，如 `2026/旅行照片`，留空则传到根目录。
+   - **同名文件处理**：跳过已存在文件（默认）/ 覆盖远程文件 / 自动重命名。
+   - **提交说明**：每次提交的 message。
+   - **上传并发**：1–5 线程，网络不稳时建议调低。
+   - 选择"覆盖远程文件"时必须勾选确认框才能开始。
+5. 点击 **上传所选图片**（目录方式用 **上传整个目录**）。
 
-PowerShell example (use your own test repository values; never commit tokens):
+上传时：
+- 每张图片卡片上会出现"上传中"遮罩和进度条，完成后显示成功/跳过/失败状态。
+- 顶部进度条显示整体完成比例，底部队列列出每个文件的结果和信息。
+- 临时网络故障（HTTP 429/5xx、连接重置）会自动重试，无需手动干预。
 
-\`\`\`powershell
-$env:GITHUB_TOKEN = "your-github-token"
-$env:GITHUB_OWNER = "your-owner"
-$env:GITHUB_REPO = "your-test-repository"
-$env:GITHUB_BRANCH = "main"  # optional for GitHub; blank uses the repository default
+### 第 3 步：查看任务中心
 
-$env:GITEE_TOKEN = "your-gitee-private-token"
-$env:GITEE_OWNER = "your-gitee-username"
-$env:GITEE_REPO = "your-test-repository"
-$env:GITEE_BRANCH = "master"
+切到 **任务中心** 分区：
+- 上传队列实时显示排队、上传中、成功、跳过、失败各项数量。
+- 上传过程中可以 **暂停上传 / 继续上传 / 取消任务**（在当前文件请求结束后生效）。
+- 有失败项时可以 **重试失败任务**，重新选择失败的文件继续上传。
+- 下方"历史上传任务"列出所有任务及其状态：
+  - **点击任意历史任务**：把它的每个文件状态载入上方的上传队列查看。
+  - **继续 / 重试**：从中断处恢复该任务（程序重启后也可恢复）。
+  - 已成功或跳过的文件不会重复上传。
 
-python -m pytest -v tests/test_live_accounts.py
-\`\`\`
+### 第 4 步：浏览远程图片库
 
-Each platform test is skipped when its required environment variables are absent. GitHub requires \`GITHUB_TOKEN\`, \`GITHUB_OWNER\`, and \`GITHUB_REPO\`; \`GITHUB_BRANCH\` is optional. Gitee requires \`GITEE_TOKEN\`, \`GITEE_OWNER\`, \`GITEE_REPO\`, and \`GITEE_BRANCH\`. The test output never prints token values. Keep tokens in environment variables or the desktop credential vault, not source files, command-line arguments, screenshots, or logs.
+1. 切到 **远程图片库** 分区，先选择**下载目录**（远程图片下载到本地的位置）。
+2. 设置**下载同名文件**策略：跳过本地文件（默认）/ 自动重命名 / 覆盖本地文件；覆盖需勾选确认。
+3. 点击 **读取远程图片**：
+   - 顶部会出现加载动画，依次显示"正在读取远程图片列表""正在生成缩略图 x/y……"。
+   - 卡片会立即列出，缩略图逐个填充；已缓存的图片不会重复下载。
+   - 图片很多时分页显示，点 **加载更多远程图片**。
+4. 用**搜索框**（文件名或仓库路径）、**格式筛选**、**排序**快速定位图片。
+5. 每张卡片：
+   - 点 👁 **查看大图**，点 ⬇ **下载** 单张。
+6. 点 **批量下载** 按当前列表下载，保留相对图片根目录的目录结构。
 
-## Tests
+### 第 5 步：同步差异（可选）
 
-\`\`\`powershell
+1. 切到 **同步差异** 分区，点 **比较本地与远程内容**。
+2. 程序按 SHA-256 比较两端文件，结果分为：
+   - **仅本地有**：可勾选后批量上传。
+   - **仅远程有**：可勾选后批量下载。
+   - **内容相同**：仅提示，无需处理。
+   - **内容不同 / 读取出错**：不参与一键同步，避免误覆盖。
+3. 勾选需要的行，点 **上传选中项 / 下载选中项**。
+   - 比较是非破坏性的，GitNest 不会删除远程文件。
+
+### 第 6 步：查看操作记录
+
+点击左侧 **操作记录**，可看到每次上传、下载的状态、路径、提示信息和时间，点 **刷新记录** 更新。
+
+---
+
+## 四、安全与数据处理说明
+
+- **令牌**：只在请求期间驻留内存，持久化依赖系统凭据库（keyring），不进 SQLite、不进日志。
+- **不静默覆盖**：远程/本地已有文件默认跳过；覆盖必须显式选择策略并勾选确认。
+- **可靠下载**：先写入临时文件再原子移动，中断不会留下半截的最终文件。
+- **上传校验**：检查真实编码格式、文件完整性和扩展名是否匹配；文件在选择后、上传中若发生变化会被拒绝。
+- **路径安全**：远程子目录和下载目标都做校验，禁止路径穿越。
+- **同步安全**：内容不同或读取出错的文件不自动同步；程序没有远程删除功能。
+- **容错**：轻微截断但仍可解码的图片可以正常生成预览；严重不完整的图片会明确提示重新下载或复制。
+- **大文件**：单文件上限 100 MB（Contents API 上限），base64 编码后请求体会变大，建议分批上传。
+
+---
+
+## 五、常见问题
+
+**Q：点击"读取远程图片"后没反应？**
+A：现在点击后会立即出现加载动画。列表较多时需要先拉取列表再生成缩略图，卡片会先显示出来，缩略图逐步填充，可用"加载更多"分批查看。
+
+**Q：预览显示"图片数据严重不完整，请重新下载或复制该文件"？**
+A：源文件本身被截断了（常见于复制或下载中断），程序只能解码很小一部分。请重新获取原文件。轻微截断的图片不受影响。
+
+**Q：上传报 "GitHub API 503: upstream connect error..."？**
+A：这是上游代理或网络的瞬时故障，程序会自动重试几次。如果持续失败，请把"上传并发"调低，稍后再试。
+
+**Q：上传报"图片超过 API 限制（100 MB）"？**
+A：超过了 Contents API 的单文件上限。请压缩或拆分图片；更大的素材建议改用 Git LFS。
+
+**Q：令牌保存在哪里？**
+A：Windows 凭据管理器 / macOS 钥匙串 / Linux 对应的 keyring 后端，不保存在项目目录或数据库里。
+
+**Q：同名文件怎么处理？**
+A：单文件选择时同名会被拒绝（请分批或选目录）；目录上传会保留相对路径；远程冲突可通过"跳过/覆盖/重命名"策略控制。
+
+---
+
+## 六、技术说明
+
+- **目录结构**
+  - `gitnest/app.py`：Flet 界面与交互逻辑。
+  - `gitnest/theme.py`：统一视觉主题与组件工厂。
+  - `gitnest/services.py`：上传、下载、同步、缩略图缓存等业务服务。
+  - `gitnest/image_cache.py`：本地/远程缩略图生成与缓存。
+  - `gitnest/images.py`：图片校验与路径安全。
+  - `gitnest/providers/`：GitHub、Gitee API 适配（含瞬时错误重试）。
+  - `gitnest/database.py` / `config.py` / `security.py`：SQLite 持久化、配置、凭据。
+- **缓存**：缩略图与原图缓存在系统缓存目录，键基于完整仓库路径，避免同名文件互相覆盖；已缓存的图片不会重复下载。
+- **性能**：上传/下载/缩略图生成使用有界线程池；SQLite 启用 WAL、超时和索引；大量图片分页渲染。
+- **测试**
+
+```powershell
 python -m pytest
 python -m compileall -q .
-\`\`\`
+```
 
-
-## Task and performance improvements
-
-- Upload scheduling keeps only the configured number of worker futures in flight, avoiding an unbounded executor queue for very large folders.
-- Batch downloads use bounded parallel workers (1–8, default 4) and preserve the original file order in the result summary.
-- SQLite uses WAL mode, a busy timeout, foreign-key enforcement, and indexes for task/history queries.
-- Looking up a task by ID now uses a direct query instead of loading and decoding the latest 500 task payloads.
-- Upload and download worker counts are independently configurable. Increase concurrency gradually; provider API rate limits and local network bandwidth still apply.
-
-
-## Desktop experience improvements
-
-- Remembers non-secret workspace preferences such as download folder, upload/download conflict policies, worker counts, remote subdirectory, and commit message in the local SQLite database.
-- Shows clear empty states for local and remote image galleries, including when filters return no results.
-- Displays task states in Chinese for easier scanning.
-- Requires explicit confirmation before deleting a repository configuration; its credential is deleted while historical task and operation records remain.
-- Access tokens remain in the operating-system credential store and are never written to the preferences table.
+`tests/test_live_accounts.py` 提供可选的真实账号冒烟测试，仅对专用测试仓库运行（会在 `.gitnest-live-tests/` 下创建测试图片且不自动删除）。需要设置 `GITHUB_TOKEN / GITHUB_OWNER / GITHUB_REPO`（GitHub 分支可选）以及 `GITEE_TOKEN / GITEE_OWNER / GITEE_REPO / GITEE_BRANCH` 等环境变量，缺少时自动跳过。切勿把令牌写入源码或提交到版本库。

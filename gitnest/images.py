@@ -6,6 +6,10 @@ import warnings
 from PIL import Image, UnidentifiedImageError
 from gitnest.config import IMAGE_EXTENSIONS, MAX_IMAGE_BYTES
 
+# File size is already bounded by MAX_IMAGE_BYTES. Pillow's default ceiling of
+# ~89 megapixels would otherwise reject large but legitimate camera photos.
+Image.MAX_IMAGE_PIXELS = 200_000_000
+
 class ImageFileError(ValueError):
     pass
 
@@ -44,7 +48,7 @@ def validate_image(content: bytes, path: str) -> None:
     if not content:
         raise ImageFileError("图片文件为空")
     if len(content) > MAX_IMAGE_BYTES:
-        raise ImageFileError(f"图片超过当前版本限制（{MAX_IMAGE_BYTES // 1024 // 1024} MB）")
+        raise ImageFileError(f"图片超过 API 限制（{MAX_IMAGE_BYTES // 1024 // 1024} MB）")
 
     expected_formats = {
         ".jpg": {"JPEG"}, ".jpeg": {"JPEG"}, ".png": {"PNG"},

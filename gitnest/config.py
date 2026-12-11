@@ -8,5 +8,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "gitnest.sqlite3"
 KEYRING_SERVICE = "GitNest"
-MAX_IMAGE_BYTES = 20 * 1024 * 1024
+# GitHub and Gitee Contents APIs accept blobs up to 100 MB. Older releases of
+# GitNest stopped at 20 MB and rejected ordinary large camera photos.
+MAX_IMAGE_BYTES = 100 * 1024 * 1024
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".avif"}

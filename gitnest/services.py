@@ -7,7 +7,7 @@ from time import sleep
 from gitnest.providers import create_provider
 from gitnest.providers.base import ProviderError
 from gitnest.images import scan_images, safe_remote_path, safe_local_destination, sha256_bytes, validate_image
-from gitnest.image_cache import save_remote_image
+from gitnest.image_cache import cached_remote_image, save_remote_image
 
 
 def with_provider(repository: dict, token: str):
@@ -108,27 +108,44 @@ def download_one(repository: dict, token: str, remote_path: str, target_root: st
         provider.close()
 
 
-def download_all(repository: dict, token: str, target_root: str, remote_items: list, conflict: str = "skip", max_workers: int = 4):
-    """Download with bounded parallelism and preserve input result order."""
+def download_all(
+    repository: dict, token: str, target_root: str, remote_items: list,
+    conflict: str = "skip", max_workers: int = 4, progress_callback=None,
+):
+    """Download with bounded parallelism and preserve input result order.
+
+    progress_callback(path, state, message, done, total) is invoked from the
+    result-collecting thread as each file finishes, so the UI can show progress.
+    """
     if not remote_items:
         return []
     worker_count = max(1, min(int(max_workers), 8))
-    results = [None] * len(remote_items)
-
-    def download_one_item(index, item):
-        try:
-            path = download_one(repository, token, item.path, target_root, conflict)
-            if path is None:
-                return (item.path, "skipped", "本地同名文件已存在，按策略跳过")
-            return (item.path, "downloaded", str(path))
-        except Exception as exc:
-            return (item.path, "failed", str(exc))
+    total = len(remote_items)
+    results = [None] * total
+    completed = 0
 
     with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="gitnest-download") as executor:
-        futures = {executor.submit(download_one_item, index, item): index
+        futures = {executor.submit(download_one, repository, token, item.path, target_root, conflict): index
                    for index, item in enumerate(remote_items)}
         for future in as_completed(futures):
-            results[futures[future]] = future.result()
+            index = futures[future]
+            path = remote_items[index].path
+            try:
+                destination = future.result()
+                if destination is None:
+                    result = (path, "skipped", "本地同名文件已存在，按策略跳过")
+                else:
+                    result = (path, "downloaded", str(destination))
+            except Exception as exc:
+                result = (path, "failed", str(exc))
+            results[index] = result
+            completed += 1
+            if progress_callback is not None:
+                try:
+                    progress_callback(path, result[1], result[2], completed, total)
+                except Exception:
+                    # UI observers must never interrupt downloads.
+                    pass
     return results
 
 
@@ -302,21 +319,56 @@ def upload_folder(
     )
 
 
-def cache_remote_thumbnails(repository: dict, token: str, remote_items: list, cache_root: str):
-    """Download remote images once and create local originals + thumbnails."""
-    provider = with_provider(repository, token)
+def cache_remote_thumbnails(
+    repository: dict, token: str, remote_items: list, cache_root: str,
+    progress_callback=None, max_workers: int = 4,
+):
+    """Create local originals + thumbnails for remote images.
+
+    Already cached images are reused without re-downloading the original,
+    which matters for large libraries. Uncached files are fetched with a
+    small bounded pool; progress_callback(path, entry) runs as each finishes.
+    """
     results = {}
-    try:
-        for item in remote_items:
-            try:
-                content, _ = provider.get_file(item.path)
-                original, thumbnail = save_remote_image(content, item.path, cache_root)
-                results[item.path] = {"original": str(original), "thumbnail": str(thumbnail), "error": None}
-            except Exception as exc:
-                results[item.path] = {"original": None, "thumbnail": None, "error": str(exc)}
+    pending = []
+    for item in remote_items:
+        cached = cached_remote_image(item.path, cache_root)
+        if cached:
+            original, thumbnail = cached
+            results[item.path] = {
+                "original": str(original), "thumbnail": str(thumbnail), "error": None
+            }
+        else:
+            pending.append(item)
+    if not pending:
         return results
-    finally:
-        provider.close()
+
+    def fetch_one(item):
+        provider = with_provider(repository, token)
+        try:
+            content, _ = provider.get_file(item.path)
+            original, thumbnail = save_remote_image(content, item.path, cache_root)
+            return item.path, {
+                "original": str(original), "thumbnail": str(thumbnail), "error": None
+            }
+        except Exception as exc:
+            return item.path, {"original": None, "thumbnail": None, "error": str(exc)}
+        finally:
+            provider.close()
+
+    worker_count = max(1, min(int(max_workers), 8))
+    with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="gitnest-thumbs") as executor:
+        futures = [executor.submit(fetch_one, item) for item in pending]
+        for future in as_completed(futures):
+            path, entry = future.result()
+            results[path] = entry
+            if progress_callback is not None:
+                try:
+                    progress_callback(path, entry)
+                except Exception:
+                    # UI observers must never interrupt thumbnail generation.
+                    pass
+    return results
 
 
 def compare_folders(repository: dict, token: str, local_root: str, remote_items: list):

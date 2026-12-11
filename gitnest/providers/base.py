@@ -1,5 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+import time
+
 import httpx
 
 class ProviderError(RuntimeError):
@@ -15,6 +17,31 @@ class RemoteFile:
     sha: str | None = None
     download_url: str | None = None
     type: str = "file"
+
+# Transient upstream/proxy failures and connection resets are common on both
+# GitHub and Gitee. Retry them a few times with exponential backoff instead of
+# failing the whole file immediately; 4xx errors are never retried.
+RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+MAX_REQUEST_ATTEMPTS = 3
+
+
+def request_with_retry(
+    client: httpx.Client, method: str, url: str, **kwargs
+) -> httpx.Response:
+    """Issue an HTTP request, retrying transient failures with backoff."""
+    response = None
+    for attempt in range(MAX_REQUEST_ATTEMPTS):
+        try:
+            response = client.request(method, url, **kwargs)
+            if response.status_code not in RETRYABLE_STATUSES:
+                return response
+        except httpx.TransportError:
+            if attempt == MAX_REQUEST_ATTEMPTS - 1:
+                raise
+        if attempt < MAX_REQUEST_ATTEMPTS - 1:
+            time.sleep(0.5 * (2 ** attempt))
+    return response
+
 
 class GitProvider(ABC):
     def __init__(self, owner: str, repo: str, branch: str, token: str):

@@ -63,6 +63,18 @@ def _write_thumbnail(
         image.save(target, format="JPEG", quality=quality, optimize=True)
 
 
+def cached_remote_image(remote_path: str, cache_root: str | Path) -> tuple[Path, Path] | None:
+    """Return cached (original, thumbnail) paths without downloading anything."""
+    root = Path(cache_root).expanduser().resolve()
+    key = cache_key(remote_path)
+    suffix = Path(remote_path).suffix.lower() or ".img"
+    original = root / "original" / f"{key}{suffix}"
+    thumbnail = root / "thumbs" / f"{key}.jpg"
+    if thumbnail.is_file():
+        return original, thumbnail
+    return None
+
+
 def save_remote_image(content: bytes, remote_path: str, cache_root: str | Path) -> tuple[Path, Path]:
     """Persist the original and a display-sized JPEG thumbnail.
 

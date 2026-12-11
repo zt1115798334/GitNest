@@ -1,7 +1,9 @@
 import base64
 from urllib.parse import quote
 
-from gitnest.providers.base import GitProvider, ProviderError, RemoteFile
+from gitnest.providers.base import (
+    GitProvider, ProviderError, RemoteFile, request_with_retry,
+)
 
 
 class GitHubProvider(GitProvider):
@@ -13,7 +15,9 @@ class GitHubProvider(GitProvider):
             "X-GitHub-Api-Version": "2022-11-28",
             "Authorization": f"Bearer {self.token}",
         }
-        response = self.client.request(method, self.API + path, headers=headers, **kwargs)
+        response = request_with_retry(
+            self.client, method, self.API + path, headers=headers, **kwargs
+        )
         if response.is_error:
             raise ProviderError(
                 f"GitHub API {response.status_code}: {response.text[:500]}",
@@ -105,7 +109,7 @@ class GitHubProvider(GitProvider):
         url = data.get("download_url")
         if not url:
             raise ProviderError("GitHub 未返回文件内容或下载地址")
-        response = self.client.get(url)
+        response = request_with_retry(self.client, "GET", url)
         if response.is_error:
             raise ProviderError(f"下载失败：HTTP {response.status_code}", response.status_code)
         return response.content, data.get("sha")

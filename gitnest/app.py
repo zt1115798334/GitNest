@@ -8,6 +8,17 @@ from gitnest.services import test_repository, remote_images, download_one, downl
 from gitnest.image_cache import create_local_thumbnail
 from gitnest.images import scan_images
 from gitnest.config import CACHE_DIR
+from gitnest import theme as T
+
+UPLOAD_STATE_LABELS = {
+    "queued": "排队中", "uploading": "正在上传", "uploaded": "成功",
+    "skipped": "已跳过", "failed": "失败", "paused": "已暂停",
+}
+UPLOAD_STATE_COLORS = T.STATE_COLORS
+TASK_STATE_LABELS = {
+    "queued": "等待执行", "running": "正在执行", "paused": "已暂停",
+    "completed": "已完成", "failed": "失败", "cancelled": "已取消",
+}
 
 class GitNestApp:
     def __init__(self, page: ft.Page):
@@ -17,8 +28,8 @@ class GitNestApp:
         self.page.window.width=1360
         self.page.window.height=900
         self.page.theme_mode=ft.ThemeMode.LIGHT
-        self.page.bgcolor="#F4F6FA"
-        self.page.theme=ft.Theme(color_scheme_seed="#3765E8",use_material3=True)
+        self.page.bgcolor=T.BASE
+        self.page.theme=T.page_theme()
         self.selected_repo_id=None
         self.remote_items=[]
         self.local_files=[]
@@ -28,18 +39,18 @@ class GitNestApp:
         self.page.services.append(self.file_picker)
         self.remote_subpath=ft.TextField(label='远程子目录（可选）', hint_text='例如：2026/旅行照片', width=260,on_change=self.save_preferences)
         self.upload_progress=ft.ProgressBar(value=0, width=320, visible=False)
-        self.upload_details=ft.Text(selectable=True, size=12, color=ft.Colors.GREY_700, visible=False)
+        self.upload_details=ft.Text(selectable=True, size=12, color=T.TEXT_SECONDARY, visible=False)
         self.upload_queue_rows=[]
         self.queue_expanded=True
-        self.queue_summary=ft.Text("上传任务队列",size=13,weight=ft.FontWeight.BOLD,color="#344054")
-        self.queue_toggle=ft.IconButton(icon=ft.Icons.EXPAND_LESS,tooltip="收起上传任务队列",on_click=self.toggle_upload_queue)
+        self.queue_summary=ft.Text("上传任务队列",size=13,weight=ft.FontWeight.W_700,color=T.TEXT_PRIMARY)
+        self.queue_toggle=T.icon_button(T.Icon.EXPAND_LESS,"收起上传任务队列",self.toggle_upload_queue)
         self.queue_list=ft.Column(spacing=4,scroll=ft.ScrollMode.AUTO)
         self.queue_body=ft.Container(
             height=280,
             padding=ft.Padding(10,6,10,6),
-            border=ft.Border.all(1,"#E7EBF2"),
-            border_radius=10,
-            bgcolor="#FAFBFD",
+            border=ft.Border.all(1,T.BORDER),
+            border_radius=T.RADIUS_CONTROL,
+            bgcolor=T.SURFACE_SOFT,
             content=self.queue_list,
             visible=True
         )
@@ -50,13 +61,16 @@ class GitNestApp:
         self.active_upload_control=None
         self.active_task_id=None
         self.active_task_payload=None
-        self.pause_upload_button=ft.OutlinedButton("暂停上传",icon=ft.Icons.PAUSE,on_click=self.pause_upload,disabled=True)
-        self.resume_upload_button=ft.OutlinedButton("继续上传",icon=ft.Icons.PLAY_ARROW,on_click=self.resume_upload,disabled=True)
-        self.cancel_upload_button=ft.OutlinedButton("取消任务",icon=ft.Icons.CANCEL,on_click=self.cancel_upload,disabled=True)
-        self.saved_tasks=ft.Column(spacing=4,scroll=ft.ScrollMode.AUTO)
-        self.retry_failed_button=ft.OutlinedButton("重试失败任务",icon=ft.Icons.REFRESH,on_click=self.retry_failed_uploads,visible=False)
+        self.selected_saved_task_id=None
+        self.pause_upload_button=T.secondary_button("暂停上传",T.Icon.PAUSE,self.pause_upload,disabled=True)
+        self.resume_upload_button=T.secondary_button("继续上传",T.Icon.PLAY,self.resume_upload,disabled=True)
+        self.cancel_upload_button=T.secondary_button("取消任务",T.Icon.CANCEL,self.cancel_upload,disabled=True)
+        self.saved_tasks=ft.Column(spacing=6,scroll=ft.ScrollMode.AUTO)
+        self.retry_failed_button=T.secondary_button("重试失败任务",T.Icon.REFRESH,self.retry_failed_uploads,visible=False)
         self.remote_cache={}
-        self.remote_search=ft.TextField(label="搜索图片名称或路径",prefix_icon=ft.Icons.SEARCH,width=280,on_change=self.filter_remote_gallery)
+        self.local_card_controls={}
+        self.local_upload_states={}
+        self.remote_search=T.field("搜索图片名称或路径",prefix_icon=T.Icon.SEARCH,width=280,on_change=self.filter_remote_gallery)
         self.remote_type=ft.Dropdown(label="格式",width=130,value="all",options=[
             ft.DropdownOption("all","全部格式"),ft.DropdownOption("jpg","JPG"),ft.DropdownOption("png","PNG"),
             ft.DropdownOption("webp","WEBP"),ft.DropdownOption("gif","GIF"),ft.DropdownOption("other","其他")],
@@ -65,15 +79,15 @@ class GitNestApp:
             ft.DropdownOption("name_asc","名称升序"),ft.DropdownOption("name_desc","名称降序"),
             ft.DropdownOption("size_desc","文件最大优先"),ft.DropdownOption("size_asc","文件最小优先")],
             on_select=self.filter_remote_gallery)
-        self.remote_count=ft.Text(color=ft.Colors.GREY_600,size=12)
-        self.local_summary=ft.Text('尚未选择图片', color=ft.Colors.GREY_600)
-        self.local_empty=ft.Text('选择图片或目录后，这里会显示图片预览。',size=12,color=ft.Colors.GREY_500)
+        self.remote_count=ft.Text(color=T.TEXT_SECONDARY,size=12)
+        self.local_summary=ft.Text('尚未选择图片', color=T.TEXT_SECONDARY)
+        self.local_empty=ft.Text('选择图片或目录后，这里会显示图片预览。',size=12,color=T.TEXT_MUTED)
         self.local_gallery=ft.Row(wrap=True, spacing=10, run_spacing=10, visible=False)
-        self.local_load_more=ft.TextButton("加载更多",on_click=self.load_more_local_previews,visible=False)
-        self.local_folder=ft.TextField(label="上传 / 同步本地目录", expand=True)
+        self.local_load_more=T.text_button("加载更多",None,self.load_more_local_previews,visible=False)
+        self.local_folder=T.field("上传 / 同步本地目录", expand=True)
         # This field lives inside a wrapping Row. Giving it a fixed width keeps the
         # wrap layout bounded; expand=True there is measured as an unbounded height.
-        self.download_folder=ft.TextField(label="远程图片下载到本地目录",width=360,read_only=True)
+        self.download_folder=T.field("远程图片下载到本地目录",width=360,read_only=True)
         self.download_conflict=ft.Dropdown(label="下载同名文件",width=180,value="skip",options=[
             ft.DropdownOption("skip","跳过本地文件"),ft.DropdownOption("rename","自动重命名"),
             ft.DropdownOption("overwrite","覆盖本地文件")],on_select=self.on_download_conflict_change)
@@ -87,196 +101,200 @@ class GitNestApp:
         # Use a plain wrapping Row of fixed-width cards. A native GridView / nested
         # scroll viewport adds another scroll extent, and cards must never expand.
         self.gallery=ft.Row(wrap=True, spacing=12, run_spacing=12)
-        self.remote_empty=ft.Text('尚未读取远程图片。点击“读取远程图片”开始浏览。',size=12,color=ft.Colors.GREY_500)
+        self.remote_empty=ft.Text('尚未读取远程图片。点击“读取远程图片”开始浏览。',size=12,color=T.TEXT_MUTED)
         # Keep a compact placeholder in the page. Expand it into the gallery only
         # after images have actually been fetched.
         self.remote_gallery_host=ft.Container(padding=8,content=self.remote_empty,visible=True)
         self.remote_gallery_loaded=False
+        self.remote_card_images={}
+        self.remote_page_size=100
+        self.remote_shown=0
+        self.remote_load_more=T.text_button("加载更多远程图片",None,self.load_more_remote_gallery,visible=False)
+        self.remote_load_button=T.secondary_button("读取远程图片",T.Icon.REFRESH,self.load_remote)
+        self.remote_loading_text=ft.Text("正在读取远程图片列表……",size=12,color=T.ORANGE_DARK)
+        self.remote_loading=ft.Container(
+            visible=False,padding=ft.Padding(14,12,14,12),bgcolor=T.ORANGE_SOFT,border_radius=T.RADIUS_CONTROL,
+            content=ft.Row([ft.ProgressRing(width=20,height=20,stroke_width=3,color=T.ORANGE),
+                            self.remote_loading_text],spacing=12))
+        self.download_text=ft.Text("",size=12,color=T.TEXT_SECONDARY)
+        self.download_bar=ft.ProgressBar(value=0,color=T.ORANGE,visible=False)
+        self.download_progress=ft.Container(
+            visible=False,padding=ft.Padding(14,12,14,12),bgcolor=T.SURFACE_SOFT,
+            border=ft.Border.all(1,T.BORDER),border_radius=T.RADIUS_CONTROL,
+            content=ft.Column(spacing=8,controls=[
+                ft.Row([ft.Icon(T.Icon.DOWNLOAD,color=T.ORANGE,size=18),self.download_text],spacing=8),
+                self.download_bar]))
+        self.remote_card_states={}
         self.repo_form=self.build_repo_page()
         self.workspace=self.build_workspace()
         self.history=self.build_history()
         self.restore_preferences()
-        self.body=ft.Container(expand=True,padding=28,bgcolor="#F4F6FA",content=self.workspace)
+        self.body=ft.Container(expand=True,padding=28,bgcolor=T.BASE,content=self.workspace)
         self.navigation=ft.NavigationRail(selected_index=0,label_type=ft.NavigationRailLabelType.ALL,
-            min_width=156,group_alignment=-0.9,bgcolor="#FFFFFF",
-            indicator_color="#EAF0FF",use_indicator=True,
-            selected_label_text_style=ft.TextStyle(color="#315DDB",weight=ft.FontWeight.W_600,size=12),
-            unselected_label_text_style=ft.TextStyle(color="#778196",size=12),
+            min_width=156,group_alignment=-0.9,bgcolor=T.SURFACE,
+            indicator_color=T.ORANGE_SOFT,use_indicator=True,
+            selected_label_text_style=ft.TextStyle(color=T.ORANGE_DARK,weight=ft.FontWeight.W_700,size=12),
+            unselected_label_text_style=ft.TextStyle(color=T.TEXT_MUTED,size=12),
             destinations=[
-                ft.NavigationRailDestination(icon=ft.Icons.GRID_VIEW_OUTLINED,selected_icon=ft.Icons.GRID_VIEW,label="图片工作台"),
-                ft.NavigationRailDestination(icon=ft.Icons.SETTINGS_OUTLINED,selected_icon=ft.Icons.SETTINGS,label="仓库配置"),
-                ft.NavigationRailDestination(icon=ft.Icons.HISTORY_OUTLINED,selected_icon=ft.Icons.HISTORY,label="操作记录")],
+                ft.NavigationRailDestination(icon=T.Icon.GRID,selected_icon=T.Icon.GRID_SELECTED,label="图片工作台"),
+                ft.NavigationRailDestination(icon=T.Icon.SETTINGS,selected_icon=T.Icon.SETTINGS,label="仓库配置"),
+                ft.NavigationRailDestination(icon=T.Icon.HISTORY,selected_icon=T.Icon.HISTORY,label="操作记录")],
             on_change=self.navigate)
-        sidebar=ft.Container(width=184,bgcolor="#FFFFFF",padding=ft.Padding(12,22,12,16),
+        sidebar=ft.Container(width=184,bgcolor=T.SURFACE,padding=ft.Padding(12,22,12,16),
             content=ft.Column(expand=True,spacing=18,controls=[
                 ft.Container(padding=ft.Padding(12,8,8,18),content=ft.Row(spacing=10,controls=[
-                    ft.Container(width=34,height=34,border_radius=11,bgcolor="#EAF0FF",
-                        alignment=ft.Alignment.CENTER,content=ft.Icon(ft.Icons.PHOTO_LIBRARY_ROUNDED,color="#315DDB",size=20)),
+                    ft.Container(width=38,height=38,border_radius=13,bgcolor=T.ORANGE,
+                        alignment=ft.Alignment.CENTER,content=ft.Icon(T.Icon.PHOTO,color=T.TEXT_ON_ORANGE,size=21)),
                     ft.Column(spacing=0,controls=[
-                        ft.Text("GitNest",size=19,weight=ft.FontWeight.BOLD,color="#202B3C"),
-                        ft.Text("IMAGE WORKSPACE",size=9,weight=ft.FontWeight.W_600,color="#8993A5")
+                        ft.Text("GitNest",size=19,weight=ft.FontWeight.W_700,color=T.TEXT_PRIMARY),
+                        ft.Text("IMAGE WORKSPACE",size=9,weight=ft.FontWeight.W_700,color=T.TEXT_MUTED)
                     ])
                 ])),
-                ft.Text("工作空间",size=10,weight=ft.FontWeight.BOLD,color="#9AA3B2"),
+                ft.Text("工作空间",size=10,weight=ft.FontWeight.W_700,color=T.TEXT_MUTED),
                 ft.Container(expand=True,content=self.navigation),
                 ft.Container(expand=True),
-                ft.Divider(color="#EDF0F5"),
+                ft.Divider(color=T.DIVIDER),
                 ft.Container(padding=10,content=ft.Column(spacing=3,controls=[
-                    ft.Text("GitNest Desktop",size=11,weight=ft.FontWeight.W_600,color="#566174"),
-                    ft.Text("图片仓库管理工具",size=10,color="#9AA3B2")
+                    ft.Text("GitNest Desktop",size=11,weight=ft.FontWeight.W_600,color=T.TEXT_SECONDARY),
+                    ft.Text("图片仓库管理工具",size=10,color=T.TEXT_MUTED)
                 ]))
             ]))
         self.page.add(ft.SafeArea(expand=True,content=ft.Row([
             sidebar,
-            ft.VerticalDivider(width=1,color="#E9EDF3"),
+            ft.VerticalDivider(width=1,color=T.BORDER),
             self.body
         ],spacing=0,expand=True)))
         self.refresh_repositories()
         self.refresh_saved_tasks()
 
     def build_repo_page(self):
-        self.platform=ft.Dropdown(label="平台",value="github",options=[ft.DropdownOption("github","GitHub"),ft.DropdownOption("gitee","Gitee")],width=160)
-        self.owner=ft.TextField(label="Owner / 用户名",width=220)
-        self.repo=ft.TextField(label="仓库名称",width=220)
-        self.branch=ft.TextField(label="分支（留空自动使用默认分支）",value="",hint_text="例如 main、master；留空自动检测",width=240)
-        self.base_path=ft.TextField(label="图片根目录",value="images",width=220)
-        self.repo_name=ft.TextField(label="显示名称",width=220)
-        self.token=ft.TextField(label="访问令牌（不会保存到普通配置文件）",password=True,can_reveal_password=True,expand=True)
+        self.platform=T.dropdown("平台",[("github","GitHub"),("gitee","Gitee")],"github",160)
+        self.owner=T.field("Owner / 用户名",width=220)
+        self.repo=T.field("仓库名称",width=220)
+        self.branch=T.field("分支（留空自动使用默认分支）",value="",hint_text="例如 main、master；留空自动检测",width=240)
+        self.base_path=T.field("图片根目录",value="images",width=220)
+        self.repo_name=T.field("显示名称",width=220)
+        self.token=T.field("访问令牌（不会保存到普通配置文件）",password=True,can_reveal_password=True,expand=True)
         self.repo_message=ft.Text()
         self.repo_cards=ft.Column(spacing=8)
         return ft.Column(expand=True,scroll=ft.ScrollMode.AUTO,spacing=16,controls=[
             ft.Column(spacing=5,controls=[
-                ft.Text("仓库配置",size=30,weight=ft.FontWeight.BOLD,color="#202B3C"),
-                ft.Text("管理 GitHub 与 Gitee 仓库连接，访问令牌安全保存在系统凭据库。",size=12,color="#7A8495")
+                T.heading("仓库配置",30),
+                T.subtitle("管理 GitHub 与 Gitee 仓库连接，访问令牌安全保存在系统凭据库。")
             ]),
-            ft.Container(padding=22,border_radius=16,bgcolor="#FFFFFF",border=ft.Border.all(1,"#E7EBF2"),
-                content=ft.Column(spacing=14,controls=[
+            T.card(ft.Column(spacing=14,controls=[
             ft.Row([self.platform,self.owner,self.repo,self.branch],wrap=True),
             ft.Row([self.repo_name,self.base_path],wrap=True),self.token,
-            ft.Row([ft.Button("保存仓库",icon=ft.Icons.SAVE,on_click=self.save_repo),
-                    ft.OutlinedButton("测试连接",icon=ft.Icons.LINK,on_click=self.test_repo),
-                    ft.OutlinedButton("清空",on_click=self.clear_repo_form)],wrap=True),
+            ft.Row([T.primary_button("保存仓库",T.Icon.SAVE,self.save_repo),
+                    T.secondary_button("测试连接",T.Icon.LINK,self.test_repo),
+                    T.text_button("清空",None,self.clear_repo_form)],wrap=True),
             self.repo_message
                 ])),
-            ft.Container(padding=22,border_radius=16,bgcolor="#FFFFFF",border=ft.Border.all(1,"#E7EBF2"),
-                content=ft.Column(spacing=12,controls=[
-                    ft.Text("已配置仓库",size=18,weight=ft.FontWeight.BOLD,color="#202B3C"),
+            T.card(ft.Column(spacing=12,controls=[
+                    T.section_title("已配置仓库"),
                     self.repo_cards
-                ]))
+                ]),padding=22)
         ])
 
     def build_workspace(self):
-        self.conflict=ft.Dropdown(label="同名文件处理",value="skip",width=220,on_select=self.on_conflict_change,options=[
-            ft.DropdownOption("skip","跳过已存在文件"),ft.DropdownOption("overwrite","覆盖远程文件"),
-            ft.DropdownOption("rename","自动重命名")])
-        self.commit_message=ft.TextField(label="提交说明",value="GitNest image upload",width=280,on_change=self.save_preferences)
-        self.upload_workers=ft.Dropdown(label="上传并发",value="3",width=130,on_select=self.save_preferences,options=[
-            ft.DropdownOption("1","1 线程"),ft.DropdownOption("2","2 线程"),
-            ft.DropdownOption("3","3 线程"),ft.DropdownOption("4","4 线程"),
-            ft.DropdownOption("5","5 线程")])
+        self.conflict=T.dropdown("同名文件处理",[
+            ("skip","跳过已存在文件"),("overwrite","覆盖远程文件"),
+            ("rename","自动重命名")],"skip",220,on_select=self.on_conflict_change)
+        self.commit_message=T.field("提交说明",value="GitNest image upload",width=280,on_change=self.save_preferences)
+        self.upload_workers=T.dropdown("上传并发",[
+            ("1","1 线程"),("2","2 线程"),("3","3 线程"),
+            ("4","4 线程"),("5","5 线程")],"3",130,on_select=self.save_preferences)
         self.confirm_overwrite=ft.Checkbox(label="我确认覆盖远程同路径图片",value=False,visible=False)
         self.preview_text=ft.Text(selectable=True)
         self.sync_rows=[]
         self.sync_selected=set()
         self.sync_result_list=ft.Column(spacing=6,scroll=ft.ScrollMode.AUTO)
-        self.sync_upload_button=ft.Button("上传选中项",icon=ft.Icons.CLOUD_UPLOAD,on_click=self.sync_upload_selected,disabled=True)
-        self.sync_download_button=ft.OutlinedButton("下载选中项",icon=ft.Icons.DOWNLOAD,on_click=self.sync_download_selected,disabled=True)
-        self.sync_selection_summary=ft.Text("尚未选择同步项目",size=12,color=ft.Colors.GREY_600)
-        self.status=ft.Text("选择仓库和本地图片，即可开始管理",color=ft.Colors.GREY_600)
-        self.upload_button=ft.Button("上传所选图片",icon=ft.Icons.CLOUD_UPLOAD,on_click=self.upload_selected,disabled=True)
-        self.folder_upload_button=ft.OutlinedButton("上传整个目录",icon=ft.Icons.FOLDER_OPEN,on_click=self.upload_local,disabled=True)
+        self.sync_upload_button=T.primary_button("上传选中项",T.Icon.CLOUD_UPLOAD,self.sync_upload_selected,disabled=True)
+        self.sync_download_button=T.secondary_button("下载选中项",T.Icon.DOWNLOAD,self.sync_download_selected,disabled=True)
+        self.sync_selection_summary=ft.Text("尚未选择同步项目",size=12,color=T.TEXT_SECONDARY)
+        self.status=ft.Text("选择仓库和本地图片，即可开始管理",color=T.TEXT_SECONDARY)
+        self.upload_button=T.primary_button("上传所选图片",T.Icon.CLOUD_UPLOAD,self.upload_selected,disabled=True)
+        self.folder_upload_button=T.secondary_button("上传整个目录",T.Icon.FOLDER,self.upload_local,disabled=True)
 
-        self.local_section=ft.Container(
-            padding=20,border_radius=16,bgcolor="#FFFFFF",border=ft.Border.all(1,"#E7EBF2"),
-            content=ft.Column(spacing=12,controls=[
-                ft.Row([ft.Column([
-                    ft.Text("本地图片",size=18,weight=ft.FontWeight.BOLD),
-                    ft.Text("支持多选图片或扫描整个目录；上传前可预览和移除文件。",size=12,color=ft.Colors.GREY_600)
-                ],expand=True),self.local_summary]),
-                ft.Row([
-                    ft.Button("选择图片",icon=ft.Icons.ADD_PHOTO_ALTERNATE,on_click=self.pick_files),
-                    ft.OutlinedButton("选择目录",icon=ft.Icons.FOLDER_OPEN,on_click=self.pick_folder),
-                    ft.TextButton("清空选择",icon=ft.Icons.CLEAR,on_click=self.clear_local_selection),
-                    self.upload_button,self.folder_upload_button,self.upload_progress
-                ],wrap=True),
-                self.local_folder,self.local_empty,self.local_gallery,self.local_load_more
-            ])
-        )
+        self.local_section=T.card(ft.Column(spacing=14,controls=[
+            ft.Row([ft.Column([
+                T.section_title("本地图片"),
+                T.subtitle("支持多选图片或扫描整个目录；上传前可预览和移除文件。")
+            ],expand=True),self.local_summary]),
+            ft.Row([
+                T.secondary_button("选择图片",T.Icon.ADD_IMAGE,self.pick_files),
+                T.secondary_button("选择目录",T.Icon.FOLDER,self.pick_folder),
+                T.text_button("清空选择",T.Icon.CLOSE,self.clear_local_selection),
+                self.upload_button,self.folder_upload_button,self.upload_progress
+            ],wrap=True,spacing=8),
+            self.local_folder,self.local_empty,self.local_gallery,self.local_load_more
+        ]))
 
-        self.upload_settings_panel=ft.Container(
-            padding=20,border_radius=16,bgcolor="#FFFFFF",border=ft.Border.all(1,"#E7EBF2"),
-            content=ft.Column(spacing=12,controls=[
-                ft.Text("上传设置",size=18,weight=ft.FontWeight.BOLD,color="#202B3C"),
-                ft.Text("设置远程目录、文件冲突规则、提交说明和上传并发。",size=12,color="#7A8495"),
-                ft.Row([self.remote_subpath,self.conflict,self.commit_message,self.upload_workers],wrap=True,spacing=10),
-                self.confirm_overwrite
-            ])
-        )
+        self.upload_settings_panel=T.card(ft.Column(spacing=14,controls=[
+            T.section_title("上传设置"),
+            T.subtitle("设置远程目录、文件冲突规则、提交说明和上传并发。"),
+            ft.Row([self.remote_subpath,self.conflict,self.commit_message,self.upload_workers],wrap=True,spacing=10),
+            self.confirm_overwrite
+        ]))
 
-        self.remote_section=ft.Container(
-            padding=20,border_radius=16,bgcolor="#FFFFFF",border=ft.Border.all(1,"#E7EBF2"),
-            content=ft.Column(spacing=10,controls=[
+        self.remote_section=T.card(ft.Column(spacing=14,controls=[
                 # Never put an expanded child in a wrapping Row: Flet measures it
                 # with an unbounded height (~100000 px) and the page grows a huge
                 # gray scroll area. Group the actions and use space-between so the
                 # buttons still sit on the right while narrow windows can wrap.
                 ft.Row([
                     ft.Column(spacing=4,controls=[
-                        ft.Text("远程图片库",size=18,weight=ft.FontWeight.BOLD),
-                        ft.Text("浏览仓库中的图片，支持搜索、格式筛选、排序、预览和下载。",size=12,color=ft.Colors.GREY_600)
+                        T.section_title("远程图片库"),
+                        T.subtitle("浏览仓库中的图片，支持搜索、格式筛选、排序、预览和下载。")
                     ]),
                     ft.Row(spacing=8,controls=[
-                        ft.OutlinedButton("读取远程图片",icon=ft.Icons.REFRESH,on_click=self.load_remote),
-                        ft.OutlinedButton("批量下载",icon=ft.Icons.DOWNLOAD,on_click=self.download_remote_all)
+                        self.remote_load_button,
+                        T.secondary_button("批量下载",T.Icon.DOWNLOAD,self.download_remote_all)
                     ])
                 ],wrap=True,alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                     vertical_alignment=ft.CrossAxisAlignment.CENTER,run_spacing=10),
-                ft.Row([self.download_folder,ft.OutlinedButton("选择下载目录",icon=ft.Icons.FOLDER_OPEN,on_click=self.pick_download_folder),self.download_conflict,self.download_workers],wrap=True),
+                ft.Row([self.download_folder,T.secondary_button("选择下载目录",T.Icon.FOLDER,self.pick_download_folder),self.download_conflict,self.download_workers],wrap=True,spacing=8),
                 self.confirm_download_overwrite,
                 ft.Row([self.remote_search,self.remote_type,self.remote_sort,self.remote_count],wrap=True,spacing=10),
-                self.remote_gallery_host
-            ])
-        )
+                self.remote_loading,
+                self.download_progress,
+                self.remote_gallery_host,
+                self.remote_load_more
+        ]))
 
-        self.sync_panel=ft.Container(
-            padding=20,border_radius=16,bgcolor="#FFFFFF",border=ft.Border.all(1,"#E7EBF2"),
-            content=ft.Column(spacing=10,controls=[
-                ft.Text("同步差异",size=18,weight=ft.FontWeight.BOLD),
-                ft.Text("按文件内容 SHA-256 比较本地和远程图片，不会自动删除任何文件。",size=12,color=ft.Colors.GREY_600),
-                ft.Row([ft.OutlinedButton("比较本地与远程内容",icon=ft.Icons.COMPARE_ARROWS,on_click=self.sync_preview),
-                    self.sync_upload_button,self.sync_download_button],wrap=True),
-                self.sync_selection_summary,
-                ft.Container(height=430,content=self.sync_result_list,border=ft.Border.all(1,"#EEF1F5"),border_radius=10,padding=8),
-                self.preview_text
-            ])
-        )
+        self.sync_panel=T.card(ft.Column(spacing=14,controls=[
+            T.section_title("同步差异"),
+            T.subtitle("按文件内容 SHA-256 比较本地和远程图片，不会自动删除任何文件。"),
+            ft.Row([T.secondary_button("比较本地与远程内容",T.Icon.COMPARE,self.sync_preview),
+                self.sync_upload_button,self.sync_download_button],wrap=True,spacing=8),
+            self.sync_selection_summary,
+            ft.Container(height=430,content=self.sync_result_list,border=ft.Border.all(1,T.BORDER),border_radius=T.RADIUS_CONTROL,padding=8,bgcolor=T.SURFACE_SOFT),
+            self.preview_text
+        ]))
 
-        self.task_panel=ft.Container(
-            padding=20,border_radius=16,bgcolor="#FFFFFF",border=ft.Border.all(1,"#E7EBF2"),
-            content=ft.Column(spacing=12,controls=[
-                ft.Row([ft.Text("任务中心",size=20,weight=ft.FontWeight.BOLD,color="#202B3C"),
-                    ft.Container(expand=True),ft.Text("独立查看任务状态与处理进度",size=11,color="#8993A5")]),
-                self.status,
-                self.queue_panel,
-                ft.Row([self.pause_upload_button,self.resume_upload_button,self.cancel_upload_button],wrap=True),
-                self.retry_failed_button,self.upload_details,
-                ft.Divider(color="#EDF0F5"),
-                ft.Text("历史上传任务",size=14,weight=ft.FontWeight.BOLD,color="#344054"),
-                ft.Container(height=520,content=self.saved_tasks,bgcolor="#F8FAFC",padding=12,border_radius=12)
-            ])
-        )
+        self.task_panel=T.card(ft.Column(spacing=14,controls=[
+            ft.Row([T.section_title("任务中心",20),
+                ft.Container(expand=True),ft.Text("独立查看任务状态与处理进度",size=11,color=T.TEXT_MUTED)]),
+            self.status,
+            self.queue_panel,
+            ft.Row([self.pause_upload_button,self.resume_upload_button,self.cancel_upload_button],wrap=True,spacing=8),
+            self.retry_failed_button,self.upload_details,
+            ft.Divider(color=T.DIVIDER),
+            ft.Text("历史上传任务",size=14,weight=ft.FontWeight.W_700,color=T.TEXT_PRIMARY),
+            ft.Container(height=520,content=self.saved_tasks,bgcolor=T.SURFACE_SOFT,padding=12,border_radius=T.RADIUS_CONTROL)
+        ]))
 
         self.workspace_title=ft.Row([
-            ft.Column([ft.Text("图片工作台",size=28,weight=ft.FontWeight.BOLD,color="#202B3C"),
-                ft.Text("将本地图片、任务、远程图片和同步差异分区管理。",size=12,color="#7A8495")],expand=True,spacing=4),
-            self.repo_dropdown,ft.IconButton(ft.Icons.REFRESH,tooltip="刷新仓库列表",on_click=self.refresh_repositories)
+            ft.Column([T.heading("图片工作台"),
+                T.subtitle("将本地图片、任务、远程图片和同步差异分区管理。")],expand=True,spacing=4),
+            self.repo_dropdown,T.icon_button(T.Icon.REFRESH,"刷新仓库列表",self.refresh_repositories)
         ],vertical_alignment=ft.CrossAxisAlignment.CENTER)
 
         self.workspace_nav=ft.Row(spacing=8,scroll=ft.ScrollMode.AUTO,controls=[
-            ft.OutlinedButton("本地上传",icon=ft.Icons.ADD_PHOTO_ALTERNATE,on_click=lambda e:self.show_workspace_section("local")),
-            ft.OutlinedButton("任务中心",icon=ft.Icons.TASK_ALT,on_click=lambda e:self.show_workspace_section("tasks")),
-            ft.OutlinedButton("远程图片库",icon=ft.Icons.CLOUD_OUTLINED,on_click=lambda e:self.show_workspace_section("remote")),
-            ft.OutlinedButton("同步差异",icon=ft.Icons.COMPARE_ARROWS,on_click=lambda e:self.show_workspace_section("sync"))
+            T.secondary_button("本地上传",T.Icon.ADD_IMAGE,lambda e:self.show_workspace_section("local")),
+            T.secondary_button("任务中心",T.Icon.TASK,lambda e:self.show_workspace_section("tasks")),
+            T.secondary_button("远程图片库",T.Icon.CLOUD,lambda e:self.show_workspace_section("remote")),
+            T.secondary_button("同步差异",T.Icon.COMPARE,lambda e:self.show_workspace_section("sync"))
         ])
         self.workspace_content=ft.Container(expand=True,content=self._workspace_scroll([
             self.local_section,self.upload_settings_panel
@@ -334,13 +352,12 @@ class GitNestApp:
         self.page.update()
 
     def build_history(self):
-        self.history_rows=ft.Column(spacing=4)
+        self.history_rows=ft.Column(spacing=6)
         return ft.Column(expand=True,scroll=ft.ScrollMode.AUTO,spacing=16,controls=[
-            ft.Row([ft.Column([ft.Text("操作记录",size=30,weight=ft.FontWeight.BOLD,color="#202B3C"),
-                ft.Text("查看图片上传、下载和仓库操作的执行结果。",size=12,color="#7A8495")],spacing=5),
-                ft.Container(expand=True),ft.OutlinedButton("刷新记录",icon=ft.Icons.REFRESH,on_click=self.refresh_history)]),
-            ft.Container(padding=20,border_radius=16,bgcolor="#FFFFFF",border=ft.Border.all(1,"#E7EBF2"),
-                content=self.history_rows)
+            ft.Row([ft.Column([T.heading("操作记录",30),
+                T.subtitle("查看图片上传、下载和仓库操作的执行结果。")],spacing=5),
+                ft.Container(expand=True),T.secondary_button("刷新记录",T.Icon.REFRESH,self.refresh_history)]),
+            T.card(self.history_rows)
         ])
 
     def navigate(self,e):
@@ -410,7 +427,10 @@ class GitNestApp:
         self.remote_items=[]
         self.remote_cache={}
         self.gallery.controls.clear()
-        self.remote_gallery_loaded=False
+        self.remote_card_images={}
+        self.remote_card_states={}
+        self.remote_shown=0
+        self.remote_load_more.visible=False
         self.remote_gallery_loaded=False
         self.remote_gallery_host.visible=True
         self.remote_gallery_host.content=self.remote_empty
@@ -456,9 +476,10 @@ class GitNestApp:
         if not hasattr(self,"repo_cards"):return
         self.repo_cards.controls=[]
         for r in repositories():
-            self.repo_cards.controls.append(ft.Card(content=ft.Container(padding=12,content=ft.Row([
-                ft.Column([ft.Text(r["name"],weight=ft.FontWeight.BOLD),ft.Text(f'{r["platform"]} · {r["owner"]}/{r["repo"]} · {r["branch"]} · {r["base_path"]}',size=12)],expand=True),
-                ft.OutlinedButton("删除配置",icon=ft.Icons.DELETE,on_click=lambda e,row=r:self.confirm_remove_repo(row))]))))
+            self.repo_cards.controls.append(T.card(ft.Row([
+                ft.Column([ft.Text(r["name"],weight=ft.FontWeight.W_700,color=T.TEXT_PRIMARY),
+                           ft.Text(f'{r["platform"]} · {r["owner"]}/{r["repo"]} · {r["branch"]} · {r["base_path"]}',size=12,color=T.TEXT_SECONDARY)],expand=True),
+                T.secondary_button("删除配置",T.Icon.DELETE,lambda e,row=r:self.confirm_remove_repo(row))]),padding=14,radius=T.RADIUS_CONTROL))
         if self.page:self.page.update()
 
     def confirm_remove_repo(self,row):
@@ -469,8 +490,8 @@ class GitNestApp:
                 f"确定删除“{row['name']}”吗？关联的历史任务和操作记录会保留，但该仓库的访问凭据也会被删除。"
             ),
             actions=[
-                ft.TextButton("取消",on_click=lambda e:self.page.pop_dialog()),
-                ft.Button("确认删除",icon=ft.Icons.DELETE,on_click=lambda e:self.remove_repo(row)),
+                T.text_button("取消",None,lambda e:self.page.pop_dialog()),
+                T.primary_button("确认删除",T.Icon.DELETE,lambda e:self.remove_repo(row)),
             ],
             actions_alignment=ft.MainAxisAlignment.END,
         )
@@ -503,7 +524,7 @@ class GitNestApp:
             self.status.value=f"选择图片失败：{ex}"
             self.page.update()
 
-    async def set_local_files(self,paths):
+    async def set_local_files(self,paths,preserve_states=False):
         unique=[]
         seen=set()
         for value in paths:
@@ -511,6 +532,9 @@ class GitNestApp:
             if path.is_file() and path not in seen:
                 unique.append(path);seen.add(path)
         self._local_preview_generation=getattr(self,"_local_preview_generation",0)+1
+        self.local_card_controls={}
+        if not preserve_states:
+            self.local_upload_states={}
         self.local_files=unique
         self._local_preview_errors=[]
         self._local_preview_next=0
@@ -527,22 +551,63 @@ class GitNestApp:
         await self.load_more_local_previews()
 
     def build_local_preview_card(self,path,thumbnail=None,error=None):
+        key=str(path.resolve())
         if thumbnail:
             preview=ft.Image(src=str(thumbnail),width=160,height=108,fit=ft.BoxFit.CONTAIN)
         else:
-            preview=ft.Icon(ft.Icons.BROKEN_IMAGE,color=ft.Colors.RED,size=36)
-        details=(ft.Text(f"预览失败：{error}",size=10,color=ft.Colors.RED,max_lines=3)
-                 if error else ft.Text(f"{path.stat().st_size:,} bytes",size=10,color=ft.Colors.GREY_600))
-        return ft.Container(
-            padding=8,border_radius=12,border=ft.Border.all(1,ft.Colors.OUTLINE_VARIANT),
-            content=ft.Column(spacing=6,controls=[
-                ft.Container(height=112,alignment=ft.Alignment.CENTER,content=preview),
-                ft.Text(path.name,size=12,weight=ft.FontWeight.BOLD,max_lines=1,overflow=ft.TextOverflow.ELLIPSIS),
-                details,
-                ft.Row([ft.IconButton(ft.Icons.CLOSE,tooltip="从上传列表移除",
-                    on_click=lambda e,p=path:self.remove_local_file(p))],alignment=ft.MainAxisAlignment.END)
-            ])
-        )
+            preview=ft.Icon(T.Icon.BROKEN_IMAGE,color=T.STATE_COLORS["failed"],size=36)
+        details=ft.Text(f"{path.stat().st_size:,} bytes",size=10,color=T.TEXT_SECONDARY)
+        if error:
+            details.value=f"预览失败：{error}"
+            details.color=T.STATE_COLORS["failed"]
+            details.max_lines=3
+        # Translucent overlay with a spinner directly on the selected picture.
+        badge=ft.Container(
+            width=160,height=112,alignment=ft.Alignment.CENTER,visible=False,
+            bgcolor=ft.Colors.with_opacity(0.5,ft.Colors.BLACK),
+            content=ft.Column(spacing=4,horizontal_alignment=ft.CrossAxisAlignment.CENTER,controls=[
+                ft.ProgressRing(width=26,height=26,stroke_width=3,color=ft.Colors.WHITE),
+                ft.Text("上传中",size=10,color=ft.Colors.WHITE),
+            ]))
+        # An indeterminate bar animates while uploading; a full coloured bar
+        # marks the final state so every card can be scanned at a glance.
+        progress=ft.ProgressBar(value=None,height=4,visible=False)
+        card=T.card(ft.Column(spacing=6,controls=[
+            ft.Container(height=112,alignment=ft.Alignment.CENTER,border_radius=T.RADIUS_CONTROL,
+                bgcolor=T.SURFACE_SOFT,content=ft.Stack(
+                    alignment=ft.Alignment.CENTER,
+                    controls=[ft.Container(width=160,height=112,alignment=ft.Alignment.CENTER,content=preview),
+                              badge])),
+            ft.Text(path.name,size=12,weight=ft.FontWeight.W_700,color=T.TEXT_PRIMARY,
+                    max_lines=1,overflow=ft.TextOverflow.ELLIPSIS),
+            details,
+            progress,
+            ft.Row([T.icon_button(T.Icon.CLOSE,"从上传列表移除",
+                lambda e,p=path:self.remove_local_file(p))],alignment=ft.MainAxisAlignment.END)
+        ]),padding=10,radius=T.RADIUS_CONTROL)
+        self.local_card_controls[key]={"card":card,"details":details,"progress":progress,"badge":badge}
+        state=self.local_upload_states.get(key)
+        if state:
+            self._apply_local_card_state(key,state["state"],state.get("message",""))
+        return card
+
+    def _apply_local_card_state(self,key,state,message=""):
+        controls=self.local_card_controls.get(key)
+        if controls is None:
+            return
+        self.local_upload_states[key]={"state":state,"message":message}
+        label=UPLOAD_STATE_LABELS.get(state,state)
+        color=UPLOAD_STATE_COLORS.get(state,T.STATE_COLORS["queued"])
+        details=controls["details"]
+        details.value=f"{label}：{message}" if message else label
+        details.color=color
+        details.max_lines=2
+        progress=controls["progress"]
+        progress.visible=True
+        progress.color=color
+        progress.value=None if state=="uploading" else (0 if state in {"queued","paused"} else 1)
+        controls["badge"].visible=state=="uploading"
+        controls["card"].border=ft.Border.all(1,color)
 
     async def load_more_local_previews(self,e=None):
         generation=getattr(self,"_local_preview_generation",0)
@@ -588,15 +653,18 @@ class GitNestApp:
 
     def remove_local_file(self,path):
         self.local_files=[item for item in self.local_files if item!=path]
+        self.local_upload_states.pop(str(path.resolve()),None)
         self.local_summary.value=f"已选择 {len(self.local_files)} 张图片"
         self.local_gallery.controls=[]
         self.page.update()
         async def redraw():
-            await self.set_local_files(self.local_files)
+            await self.set_local_files(self.local_files,preserve_states=True)
         self.page.run_task(redraw)
 
     def clear_local_selection(self,e=None):
         self._local_preview_generation=getattr(self,"_local_preview_generation",0)+1
+        self.local_card_controls={}
+        self.local_upload_states={}
         self.local_files=[]
         self.local_gallery.visible=False
         self.local_empty.visible=True
@@ -664,6 +732,7 @@ class GitNestApp:
         self.active_task_id=task_id
         self.active_task_payload=payload
         self.active_upload_control=UploadControl()
+        self.selected_saved_task_id=None
         self.upload_queue_rows=[
             {"path":str(p),"state":completed.get(str(p),{}).get("state","queued"),
              "message":completed.get(str(p),{}).get("message","等待上传")} for p in paths
@@ -680,6 +749,10 @@ class GitNestApp:
         update_upload_task(task_id,payload=payload,status="running",summary=f"正在上传，剩余 {len(remaining)} 张")
         self.refresh_upload_queue()
         self.refresh_saved_tasks()
+        for row in self.upload_queue_rows:
+            self._apply_local_card_state(
+                str(Path(row["path"]).resolve()), row["state"], row["message"]
+            )
         loop=asyncio.get_running_loop()
         control=self.active_upload_control
         progress_lock=Lock()
@@ -754,7 +827,7 @@ class GitNestApp:
             self.confirm_overwrite.value=False
             self.upload_progress.value=1 if status=="completed" else 0
             if any(value.get("state")=="uploaded" for value in completed.values()):
-                self.remote_items=[];self.remote_cache={};self.gallery.controls.clear();self.remote_gallery_loaded=False;self.remote_gallery_host.content=self.remote_empty
+                self.remote_items=[];self.remote_cache={};self.gallery.controls.clear();self.remote_card_images={};self.remote_card_states={};self.remote_shown=0;self.remote_load_more.visible=False;self.remote_gallery_loaded=False;self.remote_gallery_host.content=self.remote_empty
         except Exception as ex:
             update_upload_task(task_id,payload=payload,status="failed",summary=f"任务异常：{ex}")
             self.status.value=f"任务 #{task_id} 执行失败：{ex}"
@@ -805,22 +878,63 @@ class GitNestApp:
         if not hasattr(self,"saved_tasks"):return
         self.saved_tasks.controls=[]
         rows=upload_task_rows(30)
-        state_labels={"queued":"等待执行","running":"正在执行","paused":"已暂停","completed":"已完成","failed":"失败","cancelled":"已取消"}
         for task in rows:
             state=task["status"]
-            state_label=state_labels.get(state,state)
+            state_label=TASK_STATE_LABELS.get(state,state)
             can_resume=state in {"paused","failed","queued"}
-            self.saved_tasks.controls.append(ft.Container(padding=8,border=ft.Border.all(1,ft.Colors.OUTLINE_VARIANT),
-                border_radius=8,content=ft.Row([
-                    ft.Column([ft.Text(f"任务 #{task['id']} · {state_label}",weight=ft.FontWeight.BOLD),
-                               ft.Text(task["summary"],size=11,color=ft.Colors.GREY_600),
-                               ft.Text(task["created_at"],size=10,color=ft.Colors.GREY_500)],expand=True),
-                    ft.OutlinedButton("继续 / 重试",disabled=not can_resume or self.active_upload_control is not None,
-                        on_click=lambda e,tid=task["id"]:self.resume_saved_task(tid))
+            selected=task["id"]==self.selected_saved_task_id
+            accent=T.ORANGE if selected else T.BORDER
+            hint="已在上传队列中显示" if selected else "点击任务查看上传队列"
+            self.saved_tasks.controls.append(ft.Container(
+                padding=12,border=ft.Border.all(1,accent),border_radius=T.RADIUS_CONTROL,
+                bgcolor=T.ORANGE_SOFT if selected else T.SURFACE,ink=True,
+                on_click=lambda e,tid=task["id"]:self.show_saved_task_in_queue(tid),
+                content=ft.Row([
+                    ft.Column([ft.Text(f"任务 #{task['id']} · {state_label}",weight=ft.FontWeight.W_700,color=T.TEXT_PRIMARY),
+                               ft.Text(task["summary"],size=11,color=T.TEXT_SECONDARY),
+                               ft.Text(task["created_at"],size=10,color=T.TEXT_MUTED),
+                               ft.Text(hint,size=10,color=accent)],expand=True),
+                    T.secondary_button("继续 / 重试",None,
+                        lambda e,tid=task["id"]:self.page.run_task(self.resume_saved_task,tid),
+                        disabled=not can_resume or self.active_upload_control is not None)
                 ])))
         if not rows:
-            self.saved_tasks.controls=[ft.Text("暂无历史上传任务",size=12,color=ft.Colors.GREY_500)]
+            self.saved_tasks.controls=[ft.Text("暂无历史上传任务",size=12,color=T.TEXT_MUTED)]
         if self.page:self.page.update()
+
+    def show_saved_task_in_queue(self,task_id):
+        """Load a historical task's per-file states into the upload queue view."""
+        if self.active_upload_control is not None:
+            self.status.value="当前有上传任务正在进行，请先完成或暂停后再查看历史任务队列"
+            self.page.update()
+            return
+        task=get_upload_task(task_id)
+        if not task:
+            self.status.value="找不到该上传任务"
+            self.page.update()
+            return
+        payload=task.get("payload") or {}
+        completed=payload.get("completed") or {}
+        rows=[]
+        for value in payload.get("paths",[]):
+            key=str(Path(value).resolve())
+            info=completed.get(key) or completed.get(value) or {}
+            rows.append({"path":value,"state":info.get("state","queued"),
+                         "message":info.get("message","等待上传")})
+        self.upload_queue_rows=rows
+        self.selected_saved_task_id=task_id
+        self.queue_expanded=True
+        self.upload_progress.visible=False
+        self.upload_progress.value=0
+        self.retry_failed_button.visible=False
+        self.pause_upload_button.disabled=True
+        self.resume_upload_button.disabled=True
+        self.cancel_upload_button.disabled=True
+        self.refresh_upload_queue()
+        self.refresh_saved_tasks()
+        state_label=TASK_STATE_LABELS.get(task["status"],task["status"])
+        self.status.value=f"任务 #{task_id}（{state_label}）已载入上传队列：共 {len(rows)} 项"
+        self.page.update()
 
     async def resume_saved_task(self,task_id):
         if self.active_upload_control is not None:
@@ -874,7 +988,6 @@ class GitNestApp:
             self.page.update()
 
     def update_upload_progress(self,index,total,path,state,message=""):
-        labels={"uploading":"正在上传","uploaded":"已上传","skipped":"已跳过","failed":"失败","queued":"等待继续"}
         target=str(path)
         row=next((item for item in self.upload_queue_rows
                   if str(Path(item["path"]).resolve())==str(Path(target).resolve())),None)
@@ -882,10 +995,11 @@ class GitNestApp:
             row["state"]=state
             row["message"]=message
             self.refresh_upload_queue()
+        self._apply_local_card_state(str(Path(target).resolve()),state,message)
         done=sum(1 for item in self.upload_queue_rows
                  if item["state"] in {"uploaded","skipped","failed"})
         self.upload_progress.value=(done/total) if total else 1
-        self.status.value=f"上传进度 {done}/{total} · {labels.get(state,state)}：{Path(target).name}"
+        self.status.value=f"上传进度 {done}/{total} · {UPLOAD_STATE_LABELS.get(state,state)}：{Path(target).name}"
         self.page.update()
 
     async def run_background(self,fn,*args,**kwargs):
@@ -893,24 +1007,58 @@ class GitNestApp:
         try:return await asyncio.to_thread(fn,*args,**kwargs)
         except Exception as ex:self.status.value=f"操作失败：{ex}";self.page.update();return None
 
+    def _set_remote_loading(self,visible,text=None):
+        self.remote_loading.visible=visible
+        self.remote_load_button.disabled=visible
+        if text:
+            self.remote_loading_text.value=text
+        self.page.update()
+
     async def load_remote(self,e):
+        self._set_remote_loading(True,"正在读取远程图片列表……")
         try:
             repo=self.current_repo()
-            items=await self.run_background(remote_images,repo,self.token_for(repo))
+            token=self.token_for(repo)
+            items=await self.run_background(remote_images,repo,token)
             if items is None:return
             self.remote_items=items
             self.remote_gallery_loaded=True
             self.remote_gallery_host.visible=True
-            self.remote_empty.value="该仓库目录中没有图片。" if not items else "正在生成远程图片预览……"
+            self.remote_cache={}
+            self.remote_shown=min(self.remote_page_size,len(items))
+            self.gallery.controls=[]
             if items:
                 self.remote_gallery_host.content=self.gallery
+                # Show the cards immediately; thumbnails fill in as they are ready.
+                self.render_remote_gallery()
+                self._set_remote_loading(True,f"正在生成缩略图（共 {len(items)} 张）……")
             else:
+                self.remote_empty.value="该仓库目录中没有图片。"
                 self.remote_gallery_host.content=self.remote_empty
-            self.remote_cache={}
-            self.gallery.controls=[]
-            self.status.value=f"已读取 {len(items)} 张图片，正在生成缩略图……"
+                self.remote_load_more.visible=False
+            self.status.value=f"已读取 {len(items)} 张图片，正在后台生成缩略图……"
             self.page.update()
-            cached=await self.run_background(cache_remote_thumbnails,repo,self.token_for(repo),items,str(CACHE_DIR))
+
+            loop=asyncio.get_running_loop()
+            progress={"done":0,"failed":0}
+            def on_thumbnail(path,entry):
+                def apply():
+                    self.remote_cache[path]=entry
+                    progress["done"]+=1
+                    if entry.get("error"):
+                        progress["failed"]+=1
+                    self._update_remote_card(path,entry)
+                    if progress["done"]%10==0 or progress["done"]==len(items):
+                        detail=f"（失败 {progress['failed']}）" if progress["failed"] else ""
+                        self.remote_loading_text.value=(f"正在生成缩略图 "
+                            f"{progress['done']}/{len(items)}{detail}……")
+                        self.status.value=f"缩略图 {progress['done']}/{len(items)}{detail}……"
+                        self.page.update()
+                loop.call_soon_threadsafe(apply)
+            cached=await self.run_background(
+                cache_remote_thumbnails,repo,token,items,str(CACHE_DIR),
+                progress_callback=on_thumbnail,
+            )
             if cached is None:return
             self.remote_cache=cached
             self.render_remote_gallery()
@@ -920,9 +1068,41 @@ class GitNestApp:
         except Exception as ex:
             self.status.value=f"读取失败：{ex}"
             self.page.update()
+        finally:
+            self._set_remote_loading(False)
 
     def filter_remote_gallery(self,e=None):
+        self.remote_shown=self.remote_page_size
         self.render_remote_gallery()
+
+    def load_more_remote_gallery(self,e=None):
+        self.remote_shown+=self.remote_page_size
+        self.render_remote_gallery()
+
+    def _update_remote_card(self,path,entry):
+        controls=self.remote_card_images.get(path)
+        if not controls:
+            return
+        thumbnail=entry.get("thumbnail")
+        if thumbnail:
+            controls["image"].src=thumbnail
+            controls["image"].visible=True
+            controls["placeholder"].visible=False
+
+    def _set_remote_download_state(self,path,state):
+        """Update a remote card's download badge and remember the state."""
+        info=self.remote_card_states.get(path)
+        if info is None:
+            return
+        info["state"]=state
+        badge=info.get("badge")
+        if badge is None:
+            return
+        label={"downloading":"下载中……","downloaded":"已下载",
+               "skipped":"已跳过","failed":"下载失败"}.get(state,"")
+        badge.value=label
+        badge.color=T.STATE_COLORS.get(state,T.ORANGE)
+        badge.visible=bool(label)
 
     def render_remote_gallery(self):
         query=(self.remote_search.value or "").strip().casefold()
@@ -948,40 +1128,62 @@ class GitNestApp:
         else:
             image_items.sort(key=lambda x:x.name.casefold())
         self.gallery.controls=[]
+        self.remote_card_images={}
         if self.remote_items:
             self.remote_empty.value="没有匹配的图片，请调整搜索关键词或格式筛选。"
         # The remote page is the only scroll owner. The gallery is a wrapping Row,
         # never an expanding native scroll viewport.
         self.remote_gallery_host.content=self.gallery if image_items else self.remote_empty
-        self.remote_count.value=f"显示 {len(image_items)} / 共 {len(self.remote_items)} 张"
-        for item in image_items:
+        shown=image_items[:self.remote_shown]
+        self.remote_count.value=f"显示 {len(shown)} / 共 {len(self.remote_items)} 张"
+        self.remote_load_more.visible=len(shown)<len(image_items)
+        self.remote_load_more.text=f"加载更多远程图片（已显示 {len(shown)}/{len(image_items)}）"
+        for item in shown:
             entry=self.remote_cache.get(item.path,{})
-            image_control=(ft.Image(src=entry["thumbnail"],width=180,height=120,fit=ft.BoxFit.CONTAIN)
-                           if entry.get("thumbnail") else
-                           ft.Container(height=120,alignment=ft.Alignment.CENTER,
-                               content=ft.Column([ft.Icon(ft.Icons.BROKEN_IMAGE,size=36),
-                                   ft.Text("缩略图不可用",size=11)],alignment=ft.MainAxisAlignment.CENTER)))
-            card=ft.Container(width=220,border=ft.Border.all(1,ft.Colors.OUTLINE_VARIANT),border_radius=10,padding=8,
-                content=ft.Column([ft.Container(height=126,alignment=ft.Alignment.CENTER,content=image_control),
-                    ft.Text(item.name,max_lines=1,overflow=ft.TextOverflow.ELLIPSIS,weight=ft.FontWeight.BOLD),
-                    ft.Text(f"{item.size:,} bytes",size=11,color=ft.Colors.GREY_600),
-                    ft.Text(item.path,size=10,color=ft.Colors.GREY_500,max_lines=2,overflow=ft.TextOverflow.ELLIPSIS),
-                    ft.Row([ft.IconButton(ft.Icons.PREVIEW,tooltip="查看大图",on_click=lambda e,it=item:self.preview_image(it)),
-                            ft.IconButton(ft.Icons.DOWNLOAD,tooltip="下载",on_click=lambda e,it=item:self.download_single(it))],
-                           alignment=ft.MainAxisAlignment.END)]))
+            thumbnail=entry.get("thumbnail")
+            image=ft.Image(src=thumbnail or "",width=180,height=120,fit=ft.BoxFit.CONTAIN,
+                           visible=bool(thumbnail))
+            waiting=not entry.get("error")
+            placeholder=ft.Container(width=180,height=120,alignment=ft.Alignment.CENTER,
+                visible=not thumbnail,bgcolor=T.SURFACE_SOFT,border_radius=T.RADIUS_CONTROL,
+                content=ft.Column([ft.Icon(T.Icon.IMAGE if waiting else T.Icon.BROKEN_IMAGE,size=32,color=T.TEXT_MUTED),
+                    ft.Text("缩略图生成中……" if waiting else "缩略图不可用",size=11,color=T.TEXT_MUTED)],
+                    alignment=ft.MainAxisAlignment.CENTER))
+            image_control=ft.Stack(alignment=ft.Alignment.CENTER,width=180,height=120,
+                                   controls=[placeholder,image])
+            self.remote_card_images[item.path]={"image":image,"placeholder":placeholder}
+            dl_info=self.remote_card_states.setdefault(item.path,{})
+            dl_state=dl_info.get("state")
+            dl_badge=ft.Text(
+                {"downloading":"下载中……","downloaded":"已下载","skipped":"已跳过","failed":"下载失败"}.get(dl_state, ""),
+                size=10,color=T.STATE_COLORS.get(dl_state,T.ORANGE),
+                visible=bool(dl_state),max_lines=1,overflow=ft.TextOverflow.ELLIPSIS)
+            dl_info["badge"]=dl_badge
+            card=T.card(ft.Column([
+                ft.Container(height=126,alignment=ft.Alignment.CENTER,content=image_control),
+                ft.Text(item.name,max_lines=1,overflow=ft.TextOverflow.ELLIPSIS,weight=ft.FontWeight.W_700,color=T.TEXT_PRIMARY),
+                ft.Text(T.format_bytes(item.size),size=11,color=T.TEXT_SECONDARY),
+                dl_badge,
+                ft.Text(item.path,size=10,color=T.TEXT_MUTED,max_lines=2,overflow=ft.TextOverflow.ELLIPSIS),
+                ft.Row([T.icon_button(T.Icon.PREVIEW,"查看大图",
+                            lambda e,it=item:self.page.run_task(self.preview_image,it)),
+                        T.icon_button(T.Icon.DOWNLOAD,"下载",
+                            lambda e,it=item:self.page.run_task(self.download_single,it))],
+                       alignment=ft.MainAxisAlignment.END)
+            ]),width=220,padding=10,radius=T.RADIUS_CONTROL)
             self.gallery.controls.append(card)
         self.page.update()
 
     def toggle_upload_queue(self,e=None):
         self.queue_expanded=not self.queue_expanded
         self.queue_body.visible=self.queue_expanded
-        self.queue_toggle.icon=ft.Icons.EXPAND_LESS if self.queue_expanded else ft.Icons.EXPAND_MORE
+        self.queue_toggle.icon=T.Icon.EXPAND_LESS if self.queue_expanded else T.Icon.EXPAND_MORE
         self.queue_toggle.tooltip="收起上传任务队列" if self.queue_expanded else "展开上传任务队列"
         self.page.update()
 
     def refresh_upload_queue(self):
-        labels={"queued":"排队中","uploading":"正在上传","uploaded":"成功","skipped":"已跳过","failed":"失败"}
-        colors={"queued":"#667085","uploading":"#2563EB","uploaded":"#15803D","skipped":"#B45309","failed":"#DC2626"}
+        labels=UPLOAD_STATE_LABELS
+        colors=UPLOAD_STATE_COLORS
         counts={key:sum(1 for row in self.upload_queue_rows if row["state"]==key) for key in labels}
         total=len(self.upload_queue_rows)
         self.queue_summary.value=(
@@ -996,25 +1198,26 @@ class GitNestApp:
             message=row.get("message","")
             self.queue_list.controls.append(
                 ft.Container(
-                    padding=ft.Padding(8,5,8,5),
-                    border_radius=8,
-                    bgcolor="#FFFFFF",
-                    border=ft.Border.all(1,"#EEF1F5"),
+                    padding=ft.Padding(10,8,10,8),
+                    border_radius=T.RADIUS_CONTROL,
+                    bgcolor=T.SURFACE,
+                    border=ft.Border.all(1,T.BORDER),
                     content=ft.Row([
-                        ft.Container(width=7,height=7,border_radius=4,bgcolor=colors.get(state,"#667085")),
+                        ft.Container(width=7,height=7,border_radius=4,
+                                     bgcolor=colors.get(state,T.STATE_COLORS["queued"])),
                         ft.Column([
-                            ft.Text(name,size=12,weight=ft.FontWeight.W_600,
+                            ft.Text(name,size=12,weight=ft.FontWeight.W_600,color=T.TEXT_PRIMARY,
                                     max_lines=1,overflow=ft.TextOverflow.ELLIPSIS),
                             ft.Text(f"{labels.get(state,state)} · {message}" if message else labels.get(state,state),
-                                    size=10,color=colors.get(state,"#667085"),
+                                    size=10,color=colors.get(state,T.STATE_COLORS["queued"]),
                                     max_lines=2,overflow=ft.TextOverflow.ELLIPSIS)
                         ],spacing=2,expand=True)
-                    ],spacing=8)
+                    ],spacing=10)
                 )
             )
         self.queue_panel.visible=bool(self.upload_queue_rows)
         self.queue_body.visible=self.queue_expanded and bool(self.upload_queue_rows)
-        self.queue_toggle.icon=ft.Icons.EXPAND_LESS if self.queue_expanded else ft.Icons.EXPAND_MORE
+        self.queue_toggle.icon=T.Icon.EXPAND_LESS if self.queue_expanded else T.Icon.EXPAND_MORE
         if self.page:
             self.page.update()
 
@@ -1035,10 +1238,21 @@ class GitNestApp:
             cached=await self.run_background(cache_remote_thumbnails,repo,self.token_for(repo),[item],str(CACHE_DIR))
             entry=(cached or {}).get(item.path,{})
             if entry.get("original"):
-                self.page.show_dialog(ft.AlertDialog(title=ft.Text(item.name),content=ft.Image(src=entry["original"],width=620,height=480,fit=ft.BoxFit.CONTAIN),actions=[ft.TextButton("关闭",on_click=lambda e:self.page.pop_dialog())]))
+                self.page.show_dialog(ft.AlertDialog(
+                    title=ft.Text(item.name,weight=ft.FontWeight.W_700,color=T.TEXT_PRIMARY),
+                    content=ft.Container(bgcolor=T.SURFACE_SOFT,border_radius=T.RADIUS_CARD,padding=8,
+                        content=ft.Image(src=entry["original"],width=620,height=480,fit=ft.BoxFit.CONTAIN)),
+                    actions=[T.primary_button("关闭",T.Icon.CHECK,lambda e:self.page.pop_dialog())],
+                    actions_alignment=ft.MainAxisAlignment.END))
             else:
                 raise ValueError(entry.get("error") or "图片缓存失败")
         except Exception as ex:self.status.value=f"预览失败：{ex}";self.page.update()
+
+    def _show_download_progress(self,text,value=None):
+        self.download_text.value=text
+        self.download_bar.value=value
+        self.download_progress.visible=True
+        self.page.update()
 
     async def download_single(self,item):
         try:
@@ -1046,16 +1260,24 @@ class GitNestApp:
             if self.download_conflict.value=="overwrite" and not self.confirm_download_overwrite.value:
                 raise ValueError("覆盖模式会替换本地同名文件，请先勾选覆盖确认")
             repo=self.current_repo()
+            self._set_remote_download_state(item.path,"downloading")
+            self._show_download_progress(f"正在下载：{item.name}")
             result=await self.run_background(download_one,repo,self.token_for(repo),item.path,
                 self.download_folder.value,self.download_conflict.value)
             if result is None:
                 add_log(repo["id"],"download",item.path,"skipped","本地同名文件已存在，按策略跳过")
                 self.status.value=f"已跳过：{item.name}（本地文件已存在）"
+                self._set_remote_download_state(item.path,"skipped")
+                self._show_download_progress(f"已跳过：{item.name}（本地文件已存在）",1)
             else:
                 add_log(repo["id"],"download",item.path,"success",str(result))
                 self.status.value=f"下载成功：{result}"
+                self._set_remote_download_state(item.path,"downloaded")
+                self._show_download_progress(f"下载完成：{item.name}",1)
         except Exception as ex:
             self.status.value=f"下载失败：{ex}"
+            self._set_remote_download_state(item.path,"failed")
+            self._show_download_progress(f"下载失败：{item.name}",0)
         self.page.update()
 
     async def download_remote_all(self,e):
@@ -1066,18 +1288,33 @@ class GitNestApp:
             if self.download_conflict.value=="overwrite" and not self.confirm_download_overwrite.value:
                 raise ValueError("覆盖模式会替换本地同名文件，请先勾选覆盖确认")
             repo=self.current_repo()
+            total=len(self.remote_items)
+            self._show_download_progress(f"正在下载 0/{total}",0)
+            loop=asyncio.get_running_loop()
+            def on_progress(path,state,message,done,count):
+                def apply():
+                    self._set_remote_download_state(path,state)
+                    self.download_text.value=f"正在下载 {done}/{count}：{Path(path).name}"
+                    self.download_bar.value=(done/count) if count else 1
+                    self.page.update()
+                loop.call_soon_threadsafe(apply)
             results=await self.run_background(download_all,repo,self.token_for(repo),
                 self.download_folder.value,self.remote_items,self.download_conflict.value,
-                max_workers=int(self.download_workers.value or "4"))
+                max_workers=int(self.download_workers.value or "4"),
+                progress_callback=on_progress)
             if results is None:return
             counts={"downloaded":0,"skipped":0,"failed":0}
             for path,state,msg in results:
                 counts[state]=counts.get(state,0)+1
                 add_log(repo["id"],"download",path,"success" if state=="downloaded" else state,msg)
-            self.status.value=(f"批量下载完成：成功 {counts['downloaded']}，跳过 {counts['skipped']}，"
-                               f"失败 {counts['failed']}")
+            summary=(f"批量下载完成：成功 {counts['downloaded']}，跳过 {counts['skipped']}，"
+                     f"失败 {counts['failed']}")
+            self.status.value=summary
+            self._show_download_progress(summary,1)
         except Exception as ex:
             self.status.value=f"下载失败：{ex}"
+            self.download_text.value=f"下载失败：{ex}"
+            self.download_progress.visible=True
         self.page.update()
 
     async def upload_local(self,e):
@@ -1126,14 +1363,16 @@ class GitNestApp:
                     details+=f"  |  {row['error']}"
                 self.sync_result_list.controls.append(
                     ft.Container(
-                        padding=ft.Padding(8,5,8,5),
-                        border=ft.Border.all(1,"#E7EBF2"),
-                        border_radius=8,
+                        padding=ft.Padding(10,8,10,8),
+                        border=ft.Border.all(1,T.BORDER),
+                        border_radius=T.RADIUS_CONTROL,
+                        bgcolor=T.SURFACE_SOFT,
                         content=ft.Row([
                             checkbox,
                             ft.Column([
-                                ft.Text(f"{labels[row['status']]}  |  {row['path']}",weight=ft.FontWeight.W_500),
-                                ft.Text(details,size=11,color=ft.Colors.GREY_600)
+                                ft.Text(f"{labels[row['status']]}  |  {row['path']}",
+                                        weight=ft.FontWeight.W_600,color=T.TEXT_PRIMARY),
+                                ft.Text(details,size=11,color=T.TEXT_SECONDARY)
                             ],spacing=2,expand=True)
                         ],vertical_alignment=ft.CrossAxisAlignment.CENTER)
                     )
