@@ -16,7 +16,8 @@ class GitHubProvider(GitProvider):
             "Authorization": f"Bearer {self.token}",
         }
         response = request_with_retry(
-            self.client, method, self.API + path, headers=headers, **kwargs
+            self.client, method, self.API + path, headers=headers,
+            reconnect=self.reset_connection, **kwargs
         )
         if response.is_error:
             raise ProviderError(
@@ -109,7 +110,9 @@ class GitHubProvider(GitProvider):
         url = data.get("download_url")
         if not url:
             raise ProviderError("GitHub 未返回文件内容或下载地址")
-        response = request_with_retry(self.client, "GET", url)
+        response = request_with_retry(
+            self.client, "GET", url, reconnect=self.reset_connection
+        )
         if response.is_error:
             raise ProviderError(f"下载失败：HTTP {response.status_code}", response.status_code)
         return response.content, data.get("sha")

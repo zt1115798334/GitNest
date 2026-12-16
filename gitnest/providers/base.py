@@ -1,8 +1,24 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+import ssl
 import time
 
 import httpx
+
+
+def _tls_verification():
+    """Use the OS trust store so locally-installed proxy/CA certificates work.
+
+    Corporate proxies and tools such as Clash/Fiddler inject a self-signed CA
+    into the system store. Python's bundled certifi does not include it, which
+    produces CERTIFICATE_VERIFY_FAILED. truststore keeps verification enabled
+    while trusting those user-installed roots.
+    """
+    try:
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:
+        return True  # fall back to httpx/certifi defaults
 
 class ProviderError(RuntimeError):
     def __init__(self, message: str, status_code: int | None = None):
@@ -22,14 +38,21 @@ class RemoteFile:
 # GitHub and Gitee. Retry them a few times with exponential backoff instead of
 # failing the whole file immediately; 4xx errors are never retried.
 RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
-MAX_REQUEST_ATTEMPTS = 3
+MAX_REQUEST_ATTEMPTS = 4
 
 
 def request_with_retry(
-    client: httpx.Client, method: str, url: str, **kwargs
+    client: httpx.Client, method: str, url: str, *, reconnect=None, **kwargs
 ) -> httpx.Response:
-    """Issue an HTTP request, retrying transient failures with backoff."""
+    """Issue an HTTP request, retrying transient failures with backoff.
+
+    A TLS failure (e.g. "EOF occurred in violation of protocol") can leave a
+    stale keep-alive connection in the pool. When ``reconnect`` is supplied,
+    it is called before each retry to return a fresh client so the next
+    attempt uses a new socket instead of the broken one.
+    """
     response = None
+    transport_failed = False
     for attempt in range(MAX_REQUEST_ATTEMPTS):
         try:
             response = client.request(method, url, **kwargs)
@@ -38,15 +61,56 @@ def request_with_retry(
         except httpx.TransportError:
             if attempt == MAX_REQUEST_ATTEMPTS - 1:
                 raise
+            transport_failed = True
         if attempt < MAX_REQUEST_ATTEMPTS - 1:
-            time.sleep(0.5 * (2 ** attempt))
+            time.sleep(min(0.5 * (2 ** attempt), 4.0))
+            if transport_failed and reconnect is not None:
+                fresh = reconnect()
+                if fresh is not None:
+                    client = fresh
+                transport_failed = False
     return response
 
 
 class GitProvider(ABC):
     def __init__(self, owner: str, repo: str, branch: str, token: str):
         self.owner, self.repo, self.branch, self.token = owner, repo, branch, token
-        self.client = httpx.Client(timeout=httpx.Timeout(60, connect=15), follow_redirects=True)
+        self.client = self._new_client()
+
+    @staticmethod
+    def _new_client() -> httpx.Client:
+        return httpx.Client(
+            timeout=httpx.Timeout(60, connect=15),
+            follow_redirects=True,
+            verify=_tls_verification(),
+        )
+
+    def reset_connection(self) -> httpx.Client:
+        """Drop possibly-stale connections after a network/TLS failure.
+
+        A custom transport (e.g. httpx.MockTransport) has no real socket pool,
+        so reuse it as-is. A real HTTP transport is replaced wholesale to get
+        a brand-new connection pool.
+        """
+        old = self.client
+        transport = getattr(old, "_transport", None)
+        if transport is not None and not isinstance(transport, httpx.HTTPTransport):
+            # Custom transport: keep using it and do not close it, otherwise the
+            # replacement client would share a closed transport.
+            fresh = httpx.Client(
+                transport=transport,
+                timeout=httpx.Timeout(60, connect=15),
+                follow_redirects=True,
+            )
+            self.client = fresh
+            return fresh
+        fresh = self._new_client()
+        self.client = fresh
+        try:
+            old.close()
+        except Exception:
+            pass
+        return fresh
 
     def close(self) -> None:
         self.client.close()

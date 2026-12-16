@@ -188,3 +188,41 @@ def test_format_bytes_handles_none():
     from gitnest.theme import format_bytes
     assert format_bytes(None) == "-- bytes"
     assert format_bytes(2048) == "2,048 bytes"
+
+
+def test_transport_failure_rebuilds_connection_before_retry(monkeypatch):
+    """An SSL/TLS failure must trigger a fresh client for the retry."""
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            # Simulate "EOF occurred in violation of protocol"
+            raise httpx.RemoteProtocolError(
+                "EOF occurred in violation of protocol (_ssl.c:1082)",
+                request=request,
+            )
+        return httpx.Response(200, json={"ok": True})
+
+    provider = _github(handler)
+    monkeypatch.setattr(provider_base.time, "sleep", lambda _: None)
+    original_client = provider.client
+    try:
+        response = provider._request("GET", "/repos/acme/pics")
+        assert response.json() == {"ok": True}
+        assert len(calls) == 2
+        # The client was rebuilt after the TLS failure, not reused.
+        assert provider.client is not original_client
+    finally:
+        provider.close()
+
+
+def test_client_uses_system_trust_store_not_disabled_verification():
+    """Proxy-injected CAs live in the OS store; verification must stay enabled."""
+    import ssl
+    from gitnest.providers.base import _tls_verification
+
+    verify = _tls_verification()
+    assert isinstance(verify, ssl.SSLContext)  # truststore available
+    assert verify.verify_mode == ssl.CERT_REQUIRED
+    assert verify.check_hostname is True

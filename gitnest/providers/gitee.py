@@ -12,7 +12,8 @@ class GiteeProvider(GitProvider):
         params = dict(kwargs.pop("params", {}) or {})
         params["access_token"] = self.token
         response = request_with_retry(
-            self.client, method, self.API + path, params=params, **kwargs
+            self.client, method, self.API + path, params=params,
+            reconnect=self.reset_connection, **kwargs
         )
         if response.is_error:
             raise ProviderError(f"Gitee API {response.status_code}: {response.text[:500]}", response.status_code)
@@ -70,7 +71,9 @@ class GiteeProvider(GitProvider):
             raise ProviderError(
                 f"Gitee 未返回文件内容或下载地址{message and '：' + str(message[:200])}", 404
             )
-        response = request_with_retry(self.client, "GET", url)
+        response = request_with_retry(
+            self.client, "GET", url, reconnect=self.reset_connection
+        )
         if response.is_error: raise ProviderError(f"下载失败：HTTP {response.status_code}", response.status_code)
         return response.content, data.get("sha")
 
@@ -86,7 +89,7 @@ class GiteeProvider(GitProvider):
         response = request_with_retry(
             self.client, method,
             f"{self.API}/repos/{quote(self.owner)}/{quote(self.repo)}/contents/{quote(path, safe='/')}",
-            data=payload, timeout=60,
+            data=payload, timeout=60, reconnect=self.reset_connection,
         )
         if response.is_error:
             raise ProviderError(f"Gitee API {response.status_code}: {response.text[:500]}", response.status_code)

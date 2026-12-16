@@ -552,40 +552,47 @@ class GitNestApp:
 
     def build_local_preview_card(self,path,thumbnail=None,error=None):
         key=str(path.resolve())
+        card_width=210
+        image_width=card_width-20  # card padding on both sides
+        image_height=140
         if thumbnail:
-            preview=ft.Image(src=str(thumbnail),width=160,height=108,fit=ft.BoxFit.CONTAIN)
+            preview=ft.Image(src=str(thumbnail),width=image_width,height=image_height,
+                             fit=ft.BoxFit.COVER)
         else:
             preview=ft.Icon(T.Icon.BROKEN_IMAGE,color=T.STATE_COLORS["failed"],size=36)
-        details=ft.Text(f"{path.stat().st_size:,} bytes",size=10,color=T.TEXT_SECONDARY)
+        details=ft.Text(f"{path.stat().st_size:,} bytes",size=10,color=T.TEXT_SECONDARY,
+                        max_lines=2,overflow=ft.TextOverflow.ELLIPSIS)
         if error:
             details.value=f"预览失败：{error}"
             details.color=T.STATE_COLORS["failed"]
-            details.max_lines=3
         # Translucent overlay with a spinner directly on the selected picture.
         badge=ft.Container(
-            width=160,height=112,alignment=ft.Alignment.CENTER,visible=False,
+            width=image_width,height=image_height,alignment=ft.Alignment.CENTER,visible=False,
             bgcolor=ft.Colors.with_opacity(0.5,ft.Colors.BLACK),
             content=ft.Column(spacing=4,horizontal_alignment=ft.CrossAxisAlignment.CENTER,controls=[
                 ft.ProgressRing(width=26,height=26,stroke_width=3,color=ft.Colors.WHITE),
                 ft.Text("上传中",size=10,color=ft.Colors.WHITE),
             ]))
-        # An indeterminate bar animates while uploading; a full coloured bar
-        # marks the final state so every card can be scanned at a glance.
-        progress=ft.ProgressBar(value=None,height=4,visible=False)
+        # Fixed width keeps the progress bar bounded inside a wrapping Row.
+        progress=ft.ProgressBar(value=None,height=4,width=image_width,visible=False)
+        async def retry_clicked(e, p=path):
+            await self.retry_single_file(p)
+        retry_button=T.icon_button(T.Icon.REFRESH,"重试上传这张图片",
+            retry_clicked,visible=False)
         card=T.card(ft.Column(spacing=6,controls=[
-            ft.Container(height=112,alignment=ft.Alignment.CENTER,border_radius=T.RADIUS_CONTROL,
-                bgcolor=T.SURFACE_SOFT,content=ft.Stack(
-                    alignment=ft.Alignment.CENTER,
-                    controls=[ft.Container(width=160,height=112,alignment=ft.Alignment.CENTER,content=preview),
-                              badge])),
+            ft.Container(width=image_width,height=image_height,alignment=ft.Alignment.CENTER,
+                border_radius=T.RADIUS_CONTROL,clip_behavior=ft.ClipBehavior.HARD_EDGE,
+                bgcolor=T.SURFACE_SOFT,content=ft.Stack(alignment=ft.Alignment.CENTER,
+                    controls=[preview,badge])),
             ft.Text(path.name,size=12,weight=ft.FontWeight.W_700,color=T.TEXT_PRIMARY,
                     max_lines=1,overflow=ft.TextOverflow.ELLIPSIS),
             details,
             progress,
-            ft.Row([T.icon_button(T.Icon.CLOSE,"从上传列表移除",
+            ft.Row([retry_button,T.icon_button(T.Icon.CLOSE,"从上传列表移除",
                 lambda e,p=path:self.remove_local_file(p))],alignment=ft.MainAxisAlignment.END)
-        ]),padding=10,radius=T.RADIUS_CONTROL)
-        self.local_card_controls[key]={"card":card,"details":details,"progress":progress,"badge":badge}
+        ]),width=card_width,padding=10,radius=T.RADIUS_CONTROL)
+        self.local_card_controls[key]={"card":card,"details":details,"progress":progress,
+                                       "badge":badge,"retry":retry_button}
         state=self.local_upload_states.get(key)
         if state:
             self._apply_local_card_state(key,state["state"],state.get("message",""))
@@ -607,6 +614,7 @@ class GitNestApp:
         progress.color=color
         progress.value=None if state=="uploading" else (0 if state in {"queued","paused"} else 1)
         controls["badge"].visible=state=="uploading"
+        controls["retry"].visible=state=="failed"
         controls["card"].border=ft.Border.all(1,color)
 
     async def load_more_local_previews(self,e=None):
@@ -1220,6 +1228,65 @@ class GitNestApp:
         self.queue_toggle.icon=T.Icon.EXPAND_LESS if self.queue_expanded else T.Icon.EXPAND_MORE
         if self.page:
             self.page.update()
+
+    async def retry_single_file(self,path,e=None):
+        """Re-upload one failed image without re-uploading the whole batch."""
+        path=Path(path)
+        key=str(path.resolve())
+        # Give immediate, visible feedback the moment the retry is clicked.
+        self._apply_local_card_state(key,"uploading","排队重试中……")
+        self.status.value=f"正在重试：{path.name}"
+        self.page.update()
+        if self.active_upload_control is not None:
+            self._apply_local_card_state(key,"queued","等待当前任务结束后重试")
+            self.status.value="当前有上传任务正在进行，请先完成后再重试单张"
+            self.page.update()
+            return
+        if not path.is_file():
+            self._apply_local_card_state(key,"failed","原文件已不存在，无法重试")
+            self.status.value=f"重试失败：原文件已不存在（{path.name}）"
+            self.page.update()
+            return
+        try:
+            repo=self.current_repo()
+            self._apply_local_card_state(key,"uploading","正在重试上传")
+            expected={key:{"size":path.stat().st_size,"mtime_ns":path.stat().st_mtime_ns}}
+            results=await self.run_background(
+                upload_paths,repo,self.token_for(repo),[path],
+                self.conflict.value,
+                self.commit_message.value or "GitNest image upload",
+                self.remote_subpath.value or "",
+                self.local_root if self.local_mode=="folder" and self.local_root else None,
+                max_workers=1,expected_files=expected,
+            )
+            if results is None:
+                self._apply_local_card_state(key,"failed","重试执行异常")
+                self.status.value=f"重试失败：{path.name}（执行异常）"
+            else:
+                _,state,message=results[0]
+                self._apply_local_card_state(key,state,message)
+                add_log(repo["id"],"upload",str(path),
+                        "success" if state=="uploaded" else state,message)
+                self.status.value=f"重试{UPLOAD_STATE_LABELS.get(state,state)}：{path.name}"
+                # Keep the task queue row in sync with the card result.
+                row=next((item for item in self.upload_queue_rows
+                          if str(Path(item["path"]).resolve())==key),None)
+                if row is not None:
+                    row["state"]=state
+                    row["message"]=message
+                    self.refresh_upload_queue()
+                if state=="uploaded":
+                    self.retry_failed_button.visible=any(
+                        r["state"]=="failed" for r in self.upload_queue_rows)
+                    self.remote_items=[];self.remote_cache={};self.gallery.controls.clear()
+                    self.remote_card_images={};self.remote_card_states={};self.remote_shown=0
+                    self.remote_load_more.visible=False
+                    self.remote_gallery_loaded=False
+                    self.remote_gallery_host.content=self.remote_empty
+        except Exception as ex:
+            self._apply_local_card_state(key,"failed",str(ex))
+            self.status.value=f"重试失败：{ex}"
+        self.page.update()
 
     async def retry_failed_uploads(self,e=None):
         failed=[Path(row["path"]) for row in self.upload_queue_rows if row["state"]=="failed"]
