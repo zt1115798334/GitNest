@@ -60,6 +60,9 @@ jobs:
           - os: ubuntu-22.04
             platform: Linux-x64
             archive: tar.gz
+          - os: macos-latest
+            platform: macOS
+            archive: zip
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -97,6 +100,13 @@ jobs:
         run: |
           flet pack main.py --name GitNest --product-name GitNest --product-version "$VERSION" --yes
           tar -czf GitNest-Linux-x64.tar.gz -C dist GitNest
+
+      - name: Package macOS application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          flet pack main.py --name GitNest --product-name GitNest --product-version "$VERSION" --bundle-id com.zt1115798334.gitnest --yes
+          ditto -c -k --sequesterRsrc --keepParent "dist/GitNest.app" "GitNest-macOS.zip"
 
       - name: Upload platform package
         uses: actions/upload-artifact@v4
