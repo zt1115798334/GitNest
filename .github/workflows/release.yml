@@ -1,0 +1,148 @@
+name: Build and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (for example v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      version: ${{ steps.meta.outputs.version }}
+      create_release: ${{ steps.meta.outputs.create_release }}
+    steps:
+      - name: Determine release version
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_VERSION"
+          elif [[ "$REF_NAME" == v* ]]; then
+            TAG="$REF_NAME"
+          else
+            TAG="v0.1.0"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "create_release=false" >> "$GITHUB_OUTPUT"
+            echo "Release $TAG already exists; skipping to avoid overwriting it."
+          else
+            echo "create_release=true" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.create_release == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: Windows-x64
+            archive: zip
+          - os: ubuntu-22.04
+            platform: Linux-x64
+            archive: tar.gz
+          - os: macos-14
+            platform: macOS-arm64
+            archive: zip
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14.8"
+          cache: pip
+
+      - name: Install application and packaging dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+
+      - name: Compile and test
+        if: runner.os == 'Windows'
+        run: |
+          python -m compileall -q .
+          python -m pytest -q
+
+      - name: Package Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          flet pack main.py --name GitNest --product-name GitNest --product-version "$env:VERSION" --yes
+          Compress-Archive -Path "dist/GitNest.exe" -DestinationPath "GitNest-Windows-x64.zip" -Force
+
+      - name: Package Linux executable
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          flet pack main.py --name GitNest --product-name GitNest --product-version "$VERSION" --yes
+          tar -czf GitNest-Linux-x64.tar.gz -C dist GitNest
+
+      - name: Package macOS application
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          flet pack main.py --name GitNest --product-name GitNest --product-version "$VERSION" --bundle-id com.zt1115798334.gitnest --yes
+          ditto -c -k --sequesterRsrc --keepParent "dist/GitNest.app" "GitNest-macOS-arm64.zip"
+
+      - name: Upload platform package
+        uses: actions/upload-artifact@v4
+        with:
+          name: GitNest-${{ matrix.platform }}
+          path: GitNest-*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [prepare, build]
+    if: needs.prepare.outputs.create_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform packages
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: release-assets
+        run: sha256sum GitNest-* > SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag_name }}
+          target_commitish: main
+          name: GitNest ${{ needs.prepare.outputs.tag_name }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: |
+            release-assets/GitNest-*
+            release-assets/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
